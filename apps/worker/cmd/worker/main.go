@@ -139,6 +139,14 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 
 	deliveries := consumer.NewDeliveryStore(store)
 	deliveries.MaxAttempts = cfg.WebhookAttempts
+	// R22：运营状态保留清理由 worker 统一执行，按保留期分批删除已完成的
+	// outbox/投递/收据/操作回执，未完成投递及其原始事件始终受保护。
+	retentionSweeper, err := consumer.NewRetentionSweeper(
+		consumer.NewGormRetentionStore(store), cfg.RetentionPeriod, cfg.RetentionBatch, cfg.RetentionInterval,
+	)
+	if err != nil {
+		return fmt.Errorf("create retention sweeper: %w", err)
+	}
 	dispatcher := &consumer.Dispatcher{
 		Audit:      consumer.NewGormAuditSink(store),
 		Mailer:     mailer,
@@ -196,6 +204,21 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		run.Go("outbox relay", relay.Run)
 		run.Go("delivery retry scanner", func(ctx context.Context) error {
 			return deliveries.RunRetryScanner(ctx, dispatcher, 15*time.Second, logger)
+		})
+		run.Go("operational retention sweeper", func(ctx context.Context) error {
+			return retentionSweeper.Run(ctx, func(report consumer.RetentionReport, err error) {
+				if err != nil {
+					logger.Error("retention sweep failed", "error", err)
+					return
+				}
+				if report.Total() > 0 {
+					logger.Info("retention sweep completed",
+						"delivery_records", report.DeliveryRecords,
+						"outbox_events", report.OutboxEvents,
+						"consumer_receipts", report.ConsumerReceipts,
+						"operation_records", report.OperationRecords)
+				}
+			})
 		})
 		if exportFn := checkpointExporter(chain, cfg.AuditCheckpointFile, cfg.AuditCheckpointTimeout, logger); exportFn != nil {
 			run.Go("audit checkpoint exporter", func(ctx context.Context) error {

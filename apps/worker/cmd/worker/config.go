@@ -47,6 +47,10 @@ type Config struct {
 
 	GDPRPurgeInterval time.Duration
 	GDPRPurgeBatch    int
+
+	RetentionPeriod   time.Duration
+	RetentionInterval time.Duration
+	RetentionBatch    int
 }
 
 // LoadConfig reads and validates the worker contract before any infrastructure
@@ -123,6 +127,18 @@ func LoadConfig() (Config, error) {
 		return Config{}, fmt.Errorf("worker config: %w", err)
 	}
 	cfg.GDPRPurgeBatch, err = configenv.PositiveInt("GDPR_PURGE_BATCH", 100)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	cfg.RetentionPeriod, err = configenv.Duration("RETENTION_DAYS", 30*24*time.Hour, 24*time.Hour)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	cfg.RetentionInterval, err = configenv.Duration("RETENTION_SWEEP_INTERVAL_MS", time.Hour, time.Millisecond)
+	if err != nil {
+		return Config{}, fmt.Errorf("worker config: %w", err)
+	}
+	cfg.RetentionBatch, err = configenv.PositiveInt("RETENTION_BATCH", 500)
 	if err != nil {
 		return Config{}, fmt.Errorf("worker config: %w", err)
 	}

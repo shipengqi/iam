@@ -16,6 +16,7 @@
 - 发布使用 `mq.Queue.Publish`。RabbitMQ 适配器启用 publisher confirm 与 mandatory：broker nack、return 或确认超时都视为发布失败；成功收到 ack 才能标记 `published_at`。确认后的进程崩溃允许重复发布，由消费侧幂等吸收。
 - 临时失败把行退回待发状态并按 `attempts` 计算指数退避；耗尽 `RELAY_MAX_ATTEMPTS` 后写入 `outbox_dead_letters` 并删除待发行。死信保留原信封、尝试次数和失败原因，可调查/重驱，不静默丢弃。
 - 无效信封直接死信，不参与业务重试。relay 的统计接口分别报告 pending / published / dead，供 operability 与验收查询。
+- 已发布 outbox 行在保留期后由 worker 分批清理，但仅当该事件没有待重试的投递记录时才删除；未发布行与死信不由保留清理删除。清理范围、未完成投递保护与保留期语义见 [F2 §4](F2-DELIVERY-RECEIPT-CONTRACT.md#4-运营状态保留与清理)。
 
 ## 3. 工作队列、提示队列与失败处置
 

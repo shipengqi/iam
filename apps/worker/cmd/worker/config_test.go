@@ -29,6 +29,10 @@ func TestWorkerLoadConfigUsesSharedDefaults(t *testing.T) {
 	if cfg.AuditCheckpointTimeout != 30*time.Second {
 		t.Fatalf("audit checkpoint per-tenant timeout default = %v, want 30s", cfg.AuditCheckpointTimeout)
 	}
+	if cfg.RetentionPeriod != 30*24*time.Hour || cfg.RetentionInterval != time.Hour || cfg.RetentionBatch != 500 {
+		t.Fatalf("retention defaults drifted: period=%v interval=%v batch=%d",
+			cfg.RetentionPeriod, cfg.RetentionInterval, cfg.RetentionBatch)
+	}
 	t.Setenv("SMTP_FROM_NAME", "Custom Mail")
 	cfg, err = LoadConfig()
 	if err != nil {
@@ -59,6 +63,18 @@ func TestWorkerLoadConfigRejectsSilentlySwallowedValues(t *testing.T) {
 	t.Setenv("AUDIT_CHECKPOINT_TIMEOUT_MS", "0")
 	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_CHECKPOINT_TIMEOUT_MS") {
 		t.Fatalf("non-positive checkpoint timeout must fail at startup, got %v", err)
+	}
+	t.Setenv("AUDIT_CHECKPOINT_TIMEOUT_MS", "30000")
+	for _, tc := range []struct{ key, value string }{
+		{"RETENTION_DAYS", "0"},
+		{"RETENTION_SWEEP_INTERVAL_MS", "abc"},
+		{"RETENTION_BATCH", "0"},
+	} {
+		t.Setenv(tc.key, tc.value)
+		if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Fatalf("bad %s=%q must fail at startup with key name, got %v", tc.key, tc.value, err)
+		}
+		t.Setenv(tc.key, "")
 	}
 }
 

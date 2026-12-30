@@ -335,6 +335,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 - admin-apiserver 经 gRPC 委托 auth-service 判定，自身不保存策略真相；数据范围、目标租户与成员投影按 D1/D2 契约执行。
 - 角色、目录、成员与组织写路径在同一 `uow.Change` 中递增 `policy_version` 并写 outbox（ADR-0011）；MQ 只传播失效提示，消息丢失由版本对账兜底。
 - 租户权威行锁按需获取：`uow` 仅在策略变更（含 `ExecuteWhen`）、`OperationID` 幂等回执或显式 `Serialize` 事务中锁 `tenants` 行，普通审计写只读租户行，不串行化同租户写入；Worker 投递计划改为按事件锁定 `consumer_receipts` 收据行（同事件串行、不同事件并发），空目标且已有匹配收据、无待重试记录时只读跳过，遗留 pending/failed/unknown 记录仍进入计划取消。
+- 运营状态保留清理由 worker 定期分批执行（默认保留 30 天）：仅删除已发布且无未完成投递的 outbox 事件、终态投递记录、保留期外的消费收据与操作回执；未发布 outbox、可重试投递及其原始事件和收据不被清理。审计事实与哈希链保留在 `audit_logs`/检查点，不随运营状态清理；保留期同时是操作幂等与旧消息重放窗口，详见 [F2 §4](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)。
 - 多副本消费竞争、消息丢失演练与 HA 仍属 [TODO P1-B](TODO.md) 外部验收，不以本地单测替代。
 
 ### 6.4 Session 存储决策（已确认：Redis）
@@ -501,6 +502,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 数据范围与成员视图 | 已实现，外部验收待 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)（新增全路由维度强制与组织过滤待真库复跑） |
 | 事件 outbox、审计链、通知与 Webhook | 已实现，真实 broker/HA 待验收 | [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md)、[F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（Webhook 仅开放可投递事件矩阵；租户锁按需获取与投递收据行锁见 §6.3） |
 | 审计链校验与检查点导出 | 已实现，多租户/大链路压测待 | [F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（管理端单遍全链校验并显式区分链头/检查点；导出按已签名检查点增量校验且 fail-closed；worker 按租户独立超时；篡改/截断/并发追加/检查点不可用回归与 `R20_PERF_TEST` 压测入口） |
+| 运营状态保留与清理 | 已实现，真实 PG/MySQL 大批量清理验收待 | [F2 §4](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（worker 按保留期分批删除已发布且无未完成投递的 outbox、终态投递记录、已完成消费收据与操作回执；未完成投递及其原始事件/收据受保护；保留期即幂等/重放窗口，审计事实不清理；`000042` 清理索引与 `R22_PERF_TEST` 真库压测入口） |
 | PAR（RFC 9126）、AS Metadata、RFC 7662 introspect | 已实现，外部验收待 | §18、[ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) |
 | 权限点归属、audience 域名验证与授权面 | 已实现，双库/HA 待验收 | [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md)、[权限点契约](contracts/PERMISSION-POINT-CONTRACT.md)、§18 |
 | 验证码双轴与登录风控 | 已实现，真实 Redis 限流待验收 | §19 |

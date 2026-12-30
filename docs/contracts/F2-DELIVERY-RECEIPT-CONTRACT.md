@@ -47,7 +47,14 @@ Webhook 订阅只接受下表“支持”的事件；`*` 表示全部可投递�
 
 历史订阅即使包含 `*` 或已下线事件，通知事件也不会被 fanout 到 Webhook；`notification.send` 等不可投递类型在 worker 中不会被当作成功消费或投递。
 
-## 4. 配置
+## 4. 运营状态保留与清理
+
+- worker 的保留清理任务按 `RETENTION_SWEEP_INTERVAL_MS` 周期执行，以当前时间减 `RETENTION_DAYS` 为截止点，按固定顺序分批（`RETENTION_BATCH`）删除四类**终态**运营行：`delivery_records`（仅 `succeeded`/`cancelled`/`abandoned` 且 `updated_at` 早于截止点）、`outbox_events`（仅已发布且 `published_at` 早于截止点）、`consumer_receipts`（仅 `created_at` 早于截止点）、`operation_records`（仅 `created_at` 早于截止点）。每批在独立系统事务中先选主键再带同一谓词删除，并发状态变化会使该行保留到下一轮。
+- **未完成投递保护**：`pending`/`failed`/`unknown` 投递记录永不清理；只要事件仍存在上述任一可重试投递，其原始 `outbox_events` 行与 `consumer_receipts` 行都不会被清理，因此投递重试扫描（`DueEvents`）与事件级计划串行仍能读取原始信封和收据。未发布 outbox 行（`published_at IS NULL`）由 relay 重试/死信机制处理，死信 `outbox_dead_letters` 保留供调查和重驱，不参与自动清理。
+- **保留期即幂等/重放窗口**：截止点之外的 `operation_records` 与 `consumer_receipts` 会被删除，之后同 `OperationID` 或同 `event_id` 的迟到重放不再被去重，可能重新执行或重复投递；需要更长幂等窗口时调大 `RETENTION_DAYS`。审计事实与哈希链保留在 `audit_logs`、`audit_chain_heads`、`audit_checkpoints`，不随运营状态清理；归档策略依赖数据库备份/PITR 与审计检查点导出，不另建归档表。清理只移除运营状态，不改变审计链。
+- 清理与索引：迁移 `000042_operational_retention_indexes` 为投递状态/更新时间、消费收据创建时间、操作回执创建时间补索引，保证截止点扫描与未完成投递保护子查询不随表增长退化为全表扫描。
+
+## 5. 配置
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
@@ -56,10 +63,13 @@ Webhook 订阅只接受下表“支持”的事件；`*` 表示全部可投递�
 | `AUDIT_CHECKPOINT_TIMEOUT_MS` | 30000 | 每个租户导出检查点的独立超时预算（毫秒） |
 | `WEBHOOK_ATTEMPTS` | 3 | 单次消费内 Webhook HTTP 重试次数 |
 | `WEBHOOK_BACKOFF_MS` | 200 | Webhook 单次重试的退避基数 |
+| `RETENTION_DAYS` | 30 | 终态运营行保留期（天），同时是操作幂等与旧消息重放窗口 |
+| `RETENTION_SWEEP_INTERVAL_MS` | 3600000 | 保留清理扫描间隔（毫秒） |
+| `RETENTION_BATCH` | 500 | 每张表单批删除上限 |
 
 F1 的 outbox/relay、MQ 重试与 DLQ 配置保持不变；F2 不把这些当作外部 Webhook 或 SMTP 的投递成功证明。
 
-## 5. 明确边界
+## 6. 明确边界
 
 - 通知外部系统（SMTP/短信）不保证幂等；本地 `unknown` 记录只说明结果未知，不把本地投递记录包装成绝对一次发送。
 - 本批未接入真实 SMTP/短信网关、真实浏览器、真实外部 IdP、Kafka broker、MySQL 业务 profile 或最终部署；Kafka 仍是 F1 的适配器级验证。

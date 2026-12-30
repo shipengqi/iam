@@ -15,7 +15,7 @@
 | [E1-ADMIN-CLIENT-CONTRACT.md](E1-ADMIN-CLIENT-CONTRACT.md) | E1：应用 CRUD 与 secret 轮换、logout-all、建号事务、前端/SDK 错误码与状态映射 |
 | [E2-LOGOUT-BACKCHANNEL-CONTRACT.md](E2-LOGOUT-BACKCHANNEL-CONTRACT.md) | E2：精确登出回调、client_hint/state、Back-Channel 登记与签名重试 |
 | [F1-EVENT-DELIVERY-CONTRACT.md](F1-EVENT-DELIVERY-CONTRACT.md) | F1：outbox/relay、publisher confirm、退避与死信、审计先持久后交付凭据 |
-| [F2-DELIVERY-RECEIPT-CONTRACT.md](F2-DELIVERY-RECEIPT-CONTRACT.md) | F2：消费收据同事务、审计链头与序号、通知/Webhook 独立投递记录、签名检查点 |
+| [F2-DELIVERY-RECEIPT-CONTRACT.md](F2-DELIVERY-RECEIPT-CONTRACT.md) | F2：消费收据同事务、审计链头与序号、通知/Webhook 独立投递记录、签名检查点、运营状态保留清理 |
 | [G-DEPLOYMENT-CONTRACT.md](G-DEPLOYMENT-CONTRACT.md) | G：外部 HTTPS profile、host-only Secure Cookie、受控代理、CORS/WebAuthn、Kafka TLS/SASL、Chart 与前端发布接线 |
 | [PERMISSION-POINT-CONTRACT.md](PERMISSION-POINT-CONTRACT.md) | 应用自助注册权限点、scope 参与判定、RFC 9728 域名验证与自定义 audience 开放；决策见 [ADR-0013](../adr/0013-resource-owned-permissions-and-audience-verification.md)，实施记录见 [ARCHITECTURE §18](../ARCHITECTURE.md#18-2026-12-09-授权面实施记录)，双库真库验收见 [TODO P1-B](../TODO.md) |
 | [APP-BRANDING-CONTRACT.md](APP-BRANDING-CONTRACT.md) | 公开品牌端点的 `client_id`、三条应用品牌管理端点、字段级回落与草稿/发布语义、错误与资产 URL 规则；决策见 [ADR-0014](../adr/0014-app-level-branding-overlay.md)，实施记录见 [ARCHITECTURE §20](../ARCHITECTURE.md#20-应用级品牌覆盖-2026-12-10)，测试见文末“验收锚点” |

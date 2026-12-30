@@ -164,6 +164,7 @@ func Declared() Declaration {
 			{Version: 39, Name: "000039_app_brandings"},
 			{Version: 40, Name: "000040_totp_pending_enrollment"},
 			{Version: 41, Name: "000041_identities_active_unique"},
+			{Version: 42, Name: "000042_operational_retention_indexes"},
 		},
 		Numbering: []NumberingAlias{
 			{
