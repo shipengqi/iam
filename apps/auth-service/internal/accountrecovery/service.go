@@ -42,6 +42,7 @@ type UserWriter interface {
 	UpdatePasswordHash(ctx context.Context, tenantID, userID, passwordHash string) error
 	// UpdatePasswordWithHistory 同事务写入新哈希、归档旧哈希并递增一次凭据代际。
 	UpdatePasswordWithHistory(ctx context.Context, tenantID, userID, previousHash, newHash string, historyCount int) error
+	// UpdateEmailVerified 仅当当前邮箱仍匹配绑定地址且尚未验证时标记已验证。
 	UpdateEmailVerified(ctx context.Context, tenantID, userID, email string) error
 }
 
@@ -351,36 +352,43 @@ func (s *Service) issueVerification(ctx context.Context, tenantID string, user *
 	return nil
 }
 
-// VerifyEmail 原子消费邮箱验证令牌；密码恢复的单次变更由 Completion 提交。
+// VerifyEmail 校验仍为最新的邮箱验证权，再由 Completion 在同一事务中
+// 条件标记绑定邮箱为已验证并写入持久回执；数据库失败不消费链接，
+// 响应丢失可凭回执恢复，同一令牌不能再次变更或验证改绑后的新邮箱。
 func (s *Service) VerifyEmail(ctx context.Context, token string) error {
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return response.NewAPIError(response.CodeValidation, "token and password are required", nil)
+		return response.NewAPIError(response.CodeValidation, "token is required", nil)
 	}
 	tenantID, _ := domain.TenantIDFromContext(ctx)
 	if _, err := s.admission.Admit(ctx, tenantID); err != nil {
 		return err
 	}
-	rawSubject, err := s.store.Take(ctx, tenantID, PurposeEmailVerify, HashToken(token))
+	tokenHash := HashToken(token)
+	rawSubject, err := s.store.Inspect(ctx, tenantID, PurposeEmailVerify, tokenHash)
 	if err != nil {
 		return recoveryError(err)
 	}
 	userID, boundEmail := decodeEmailVerifySubject(rawSubject)
-	user, err := s.users.GetByID(ctx, userID)
+	if userID == "" || normalizeEmail(boundEmail) == "" {
+		return recoveryError(ErrInvalidToken)
+	}
+	_, err = s.completion.VerifyEmail(ctx, EmailVerifyChange{
+		UserID: userID, TokenHash: tokenHash, Email: boundEmail,
+		Validate: func(txctx context.Context, _ *domain.User) error {
+			current, err := s.store.Inspect(txctx, tenantID, PurposeEmailVerify, tokenHash)
+			if err != nil {
+				return err
+			}
+			if current != rawSubject {
+				return ErrInvalidToken
+			}
+			return nil
+		},
+	})
 	if err != nil {
-		return recoveryError(resetAccountError(err))
+		return recoveryError(err)
 	}
-	if !eligible(user, emailIgnored) {
-		return recoveryError(ErrInvalidToken)
-	}
-	// 令牌必须绑定签发时的目标邮箱：用户改绑邮箱后，发给旧邮箱的链接不得验证新邮箱。
-	if boundEmail != "" && !strings.EqualFold(strings.TrimSpace(user.Email), boundEmail) {
-		return recoveryError(ErrInvalidToken)
-	}
-	if err := s.writer.UpdateEmailVerified(ctx, tenantID, user.ID, user.Email); err != nil {
-		return err
-	}
-	s.record(ctx, tenantID, user.ID, "account.email_verified", "success", map[string]any{"purpose": string(PurposeEmailVerify), "channel": "email"})
 	return nil
 }
 

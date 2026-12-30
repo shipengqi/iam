@@ -105,9 +105,11 @@ func (s *testUsers) UpdatePasswordWithHistory(_ context.Context, _, userID, _, n
 func (s *testUsers) UpdateEmailVerified(_ context.Context, _ string, userID, email string) error {
 	u, ok := s.byID[userID]
 	if !ok {
-		return errors.New("not found")
+		return usecase.ErrUserNotFound
 	}
-	u.Email = email
+	if u.EmailVerifiedAt != nil || !sameEmail(u.Email, email) {
+		return usecase.ErrEmailVerificationConflict
+	}
 	now := time.Now()
 	u.EmailVerifiedAt = &now
 	return nil
@@ -401,7 +403,8 @@ func TestUnverifiedEmailCannotRecover(t *testing.T) {
 	}
 }
 
-// TestVerificationLifecycle 验证邮箱验证令牌可消费、标记已验证、且单次使用。
+// TestVerificationLifecycle 验证邮箱验证令牌可提交、标记已验证，且同令牌
+// 重试只恢复已完成结果、不重复变更。
 func TestVerificationLifecycle(t *testing.T) {
 	users := newTestUsers()
 	u := activeUser("u1", "alice@example.com", "Old!Pass123")
@@ -432,8 +435,12 @@ func TestVerificationLifecycle(t *testing.T) {
 	if users.byID["u1"].EmailVerifiedAt == nil {
 		t.Fatal("email must be marked verified")
 	}
-	if err := svc.VerifyEmail(ctx, token); err == nil {
-		t.Fatal("verification token must be single-use")
+	verifiedAt := *users.byID["u1"].EmailVerifiedAt
+	if err := svc.VerifyEmail(ctx, token); err != nil {
+		t.Fatalf("same-token retry must recover the committed result: %v", err)
+	}
+	if !users.byID["u1"].EmailVerifiedAt.Equal(verifiedAt) {
+		t.Fatal("same-token retry changed verification again")
 	}
 }
 

@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -171,26 +172,29 @@ func (s *GormUserStore) UpdatePasswordWithHistory(ctx context.Context, tenantID,
 	})
 }
 
-// UpdateEmailVerified 把邮箱标记为已验证（邮箱验证流程使用）。
-// 只更新 email / email_verified_at，不动 credential_version：验证是资料事实，
-// 不构成凭据代际变化，也不应把用户已有的会话登出。
+// UpdateEmailVerified 在邮箱仍匹配验证令牌绑定的地址且尚未验证时标记已验证。
+// 条件更新避免并发改绑后把新邮箱误标为已验证；未命中返回
+// ErrEmailVerificationConflict。只更新 email_verified_at / version，不动
+// credential_version：验证是资料事实，不构成凭据代际变化，也不应把用户已有
+// 的会话登出。
 func (s *GormUserStore) UpdateEmailVerified(ctx context.Context, tenantID, userID, email string) error {
 	scoped, err := db.QueryTenant(ctx, s.store)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	result := scoped.Model(&domain.User{}).Where("id = ? AND deleted_at IS NULL", userID).
+	result := scoped.Model(&domain.User{}).
+		Where("id = ? AND deleted_at IS NULL AND LOWER(email) = ? AND email_verified_at IS NULL",
+			userID, strings.ToLower(strings.TrimSpace(email))).
 		Updates(map[string]any{
-			"email":              email,
-			"email_verified_at":  now,
-			"version":            gorm.Expr("version + 1"),
+			"email_verified_at": now,
+			"version":           gorm.Expr("version + 1"),
 		})
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return ErrUserNotFound
+		return ErrEmailVerificationConflict
 	}
 	return nil
 }

@@ -1,9 +1,9 @@
 // Package accountrecovery 实现账号恢复：一次性令牌、邮箱验证与密码重置。
 // 令牌只以 SHA-256 摘要形式入 Redis，明文仅出现在发给用户的链接中。
 //
-// 令牌按 Purpose 分区、互不顶替，各有独立 TTL。邮箱验证原子消费；
-// 密码恢复在 Completion 中提交单次结果。同一 Purpose + 同一用户只保留
-// 最新一枚令牌（Issue 时撤销旧令牌），成功改密后也不延长其原 TTL。
+// 令牌按 Purpose 分区、互不顶替，各有独立 TTL。邮箱验证与密码恢复都由
+// Completion 的持久回执保证单次变更；同一 Purpose + 同一用户只保留最新
+// 一枚令牌（Issue 时撤销旧令牌），成功提交后也不延长其原 TTL。
 package accountrecovery
 
 import (
@@ -42,8 +42,10 @@ var takePolicy = onetime.Policy{
 	Message:  "credential store temporarily unavailable",
 }
 
-// Store 保存恢复权。邮箱验证使用 Take；改密由 Completion 的持久回执
-// 保证单次变更，Inspect 保留原 TTL 内恢复同次已提交结果的能力。
+// Store 保存恢复权。邮箱验证与改密都由 Completion 的持久回执保证单次
+// 变更：先 Inspect 校验原 TTL 内仍是最新恢复权，再与受保护变更同事务提交；
+// 提交失败不消费链接，响应丢失可凭回执恢复，同一令牌不能再次变更或验证
+// 改绑后的新邮箱。
 type Store interface {
 	Issue(ctx context.Context, tenantID string, p Purpose, tokenHash, userID string, ttl time.Duration) error
 	Take(ctx context.Context, tenantID string, p Purpose, tokenHash string) (string, error)
@@ -69,8 +71,20 @@ func latestKey(tenantID string, p Purpose, userID string) string {
 	return fmt.Sprintf("iam:account-recovery:latest:%s:%s:%s", tenantID, p, userID)
 }
 
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+func sameEmail(a, b string) bool {
+	return normalizeEmail(a) == normalizeEmail(b)
+}
+
+func emailDigest(email string) string {
+	return HashToken(normalizeEmail(email))
+}
+
 func encodeEmailVerifySubject(userID, email string) string {
-	return userID + "\x00" + strings.ToLower(strings.TrimSpace(email))
+	return userID + "\x00" + normalizeEmail(email)
 }
 
 func decodeEmailVerifySubject(raw string) (userID, email string) {

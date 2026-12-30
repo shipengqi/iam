@@ -53,6 +53,9 @@ type UserWriter interface {
 // 其他错误（DB 不可用等）必须原样返回，由 Login 映射为 503。
 var ErrUserNotFound = errors.New("user not found")
 
+// ErrEmailVerificationConflict 表示条件更新未命中：邮箱已改绑或已被验证。
+var ErrEmailVerificationConflict = errors.New("email verification state conflict")
+
 // dummyPasswordHash 让「用户不存在」与「密码错误」走同一条 bcrypt 路径，
 // 消除以响应耗时区分账号是否存在的旁路。cost 与实际密码哈希一致（12）。
 var dummyPasswordHash = mustDummyHash()
