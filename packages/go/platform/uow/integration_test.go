@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -215,7 +216,9 @@ func TestB3CompoundOperationReportsFinalCommittedVersion(t *testing.T) {
 	}
 }
 
-func TestNativeAuditCannotSilentlyReplacePolicyHint(t *testing.T) {
+// A native audit fact may accompany a policy change, but it must never replace
+// the policy hint: both durable events and the version bump commit together.
+func TestNativeAuditStillCommitsPolicyHint(t *testing.T) {
 	gdb, ctx, tid, uid := dbtest.New(t)
 	ctx = domain.WithUser(ctx, uid)
 	store := db.New(gdb)
@@ -223,7 +226,17 @@ func TestNativeAuditCannotSilentlyReplacePolicyHint(t *testing.T) {
 	if err := gdb.First(&before, "id = ?", uid).Error; err != nil {
 		t.Fatal(err)
 	}
-	request := uow.Request{Action: "policy.change", Policy: true, OperationID: "native-audit", Input: json.RawMessage("{}"), Audit: &uow.AuditFact{Resource: "account", Outcome: "success"}}
+	var beforeTenant domain.Tenant
+	if err := gdb.First(&beforeTenant, "id = ?", tid).Error; err != nil {
+		t.Fatal(err)
+	}
+	request := uow.Request{
+		Action: "policy.change", Policy: true, OperationID: "native-audit", Input: json.RawMessage("{}"),
+		Audit: &uow.AuditFact{
+			Resource: "account", Outcome: "success",
+			Details: map[string]any{"reason": "test"}, IP: "203.0.113.7", UserAgent: "ua-test",
+		},
+	}
 	_, err := uow.New(store).Execute(ctx, request, func(txctx context.Context) (json.RawMessage, error) {
 		q, err := db.QueryTenant(txctx, store)
 		if err != nil {
@@ -231,21 +244,57 @@ func TestNativeAuditCannotSilentlyReplacePolicyHint(t *testing.T) {
 		}
 		return nil, q.Model(&domain.User{}).Where("id = ?", uid).UpdateColumn("credential_version", gorm.Expr("credential_version + 1")).Error
 	})
-	if err == nil {
-		t.Fatal("policy mutation committed without its required policy hint")
+	if err != nil {
+		t.Fatalf("execute policy change with native audit: %v", err)
 	}
 	var after domain.User
 	if err := gdb.First(&after, "id = ?", uid).Error; err != nil {
 		t.Fatal(err)
 	}
-	if after.CredentialVersion != before.CredentialVersion {
-		t.Fatal("rejected audit representation partially committed data")
+	if after.CredentialVersion != before.CredentialVersion+1 {
+		t.Fatal("policy mutation did not commit data")
 	}
-	for _, table := range []string{"outbox_events", "operation_records"} {
-		var n int64
-		if err := gdb.Table(table).Where("tenant_id = ?", tid).Count(&n).Error; err != nil || n != 0 {
-			t.Fatalf("partial %s commit: %d/%v", table, n, err)
-		}
+	var afterTenant domain.Tenant
+	if err := gdb.First(&afterTenant, "id = ?", tid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if afterTenant.PolicyVersion != beforeTenant.PolicyVersion+1 {
+		t.Fatalf("policy_version = %d, want %d", afterTenant.PolicyVersion, beforeTenant.PolicyVersion+1)
+	}
+	rows := outboxRows(t, gdb, tid)
+	if len(rows) != 2 {
+		t.Fatalf("outbox rows = %d, want policy hint + native audit fact", len(rows))
+	}
+	byTopic := make(map[string]uow.Outbox, len(rows))
+	for _, row := range rows {
+		byTopic[row.Topic] = row
+	}
+	hint, ok := byTopic["policy"]
+	if !ok {
+		t.Fatalf("missing policy hint: %+v", rows)
+	}
+	audit, ok := byTopic["audit"]
+	if !ok {
+		t.Fatalf("missing native audit fact: %+v", rows)
+	}
+	if hint.ID == audit.ID {
+		t.Fatal("policy hint and audit fact share one event ID")
+	}
+	if got := envelopeOf(t, hint).Type; got != mq.EventPolicyChanged {
+		t.Fatalf("policy hint type = %q", got)
+	}
+	auditEnvelope := envelopeOf(t, audit)
+	if auditEnvelope.Type != mq.EventAuditLogged {
+		t.Fatalf("audit fact type = %q", auditEnvelope.Type)
+	}
+	var event notify.AuditEvent
+	if err := json.Unmarshal(auditEnvelope.Payload, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Action != "policy.change" || event.ActorID != uid || event.Resource != "account" ||
+		event.Outcome != "success" || event.IP != "203.0.113.7" || event.UserAgent != "ua-test" ||
+		event.Details["reason"] != "test" {
+		t.Fatalf("native audit event = %+v", event)
 	}
 }
 

@@ -590,7 +590,7 @@ M1 的模块 0～10 基础能力均已交付；本表只按“对外的能力边
 
 - **【推荐默认】** 审计日志防篡改（哈希链）、不可删除；敏感操作二次确认；登录/登出/权限变更/品牌发布全量记录。
 - **【已实施】** 用户协议与隐私政策版本化：`terms_versions` 保存内容、SHA-256 指纹与生效时间；`user_terms_acceptances` 记录版本/IP/UA/时间。注册须一次性同意全部生效版本，条款更新后未同意用户在登录时被拦截；同意事件进入审计。版本由平台启动 seed 发布（幂等、不覆盖历史），页面展示由 `GET /api/v1/terms/active` 提供。
-- **【已实施】** GDPR 数据导出与遗忘权：`GET /api/v1/me/data-export`（JSON/CSV）与 `POST /api/v1/me/deletion-request` 只接受可信 SSO 会话；导出剔除密码哈希、TOTP 密文、恢复码摘要和 token，审计视图对 IP/UA 脱敏。删除请求先撤销会话，再在同一事务软删用户并递增凭据代际；默认 180 天后 worker 定时任务硬删业务数据，`deletion_requests` 与审计哈希链作为事实保留。
+- **【已实施】** GDPR 数据导出与遗忘权：`GET /api/v1/me/data-export`（JSON/CSV）与 `POST /api/v1/me/deletion-request` 只接受可信 SSO 会话，删除请求还要求近期真实认证（15 分钟窗口，失败 401 `reauthentication_required`）；导出剔除密码哈希、TOTP 密文、恢复码摘要和 token，审计视图对 IP/UA 脱敏。删除请求在同一数据库事务内登记 `deletion_requests`、软删用户、递增凭据代际、推进 `policy_version` 并写入持久审计事实（审计失败整体回滚、可凭原会话重试）；提交后再清理 Redis 会话，清理失败仅记录告警且因代际失效不可再用；重复/并发请求幂等重放原保留期。默认 180 天后 worker 定时任务硬删业务数据并同样推进 `policy_version`，`deletion_requests` 与审计哈希链作为事实保留。
 - **【远期】** 合规报表导出。
 
 ### 16.8 联邦与协议（预留，M3 落地）

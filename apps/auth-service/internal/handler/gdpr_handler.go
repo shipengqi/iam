@@ -3,9 +3,12 @@ package handler
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/gdpr"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -36,8 +39,10 @@ func (r *OIDCRouter) dataExport(c *gin.Context) {
 	c.Data(http.StatusOK, contentType, body)
 }
 
-// requestDeletion 登记账号遗忘请求：撤销会话、软删账号并设置到期硬删。
-// 成功后当前会话即失效，响应只返回保留期，不返回可枚举的账号状态。
+// requestDeletion 登记账号遗忘请求：要求近期真实认证，在同一数据库事务内
+// 登记请求、软删账号、递增凭据代际、推进 policy_version 并写入持久审计，
+// 提交后再清理 Redis 会话。成功后当前会话即失效，响应只返回保留期，
+// 不返回可枚举的账号状态；提交前失败可凭原会话安全重试。
 func (r *OIDCRouter) requestDeletion(c *gin.Context) {
 	req := c.Request
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
@@ -45,14 +50,18 @@ func (r *OIDCRouter) requestDeletion(c *gin.Context) {
 		response.Fail(c.Writer, apiErr)
 		return
 	}
-	retainUntil, err := r.gdpr.RequestDeletion(req.Context(), subject.TenantID, subject.UserID)
-	if err != nil {
+	if subject.Session == nil {
+		response.Fail(c.Writer, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
+		return
+	}
+	if err := selfservice.RequireRecentAuth(subject.Session.AuthContext(), time.Now().UTC()); err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}
-	if err := r.recordSubjectAudit(c, subject, "user.deletion_requested", map[string]any{
-		"retain_until": retainUntil.UTC().Format("2006-01-02T15:04:05Z"),
-	}); err != nil {
+	retainUntil, err := r.gdpr.RequestDeletion(req.Context(), subject.TenantID, subject.UserID, gdpr.RequestMeta{
+		IP: c.ClientIP(), UserAgent: req.UserAgent(),
+	})
+	if err != nil {
 		response.Fail(c.Writer, err)
 		return
 	}

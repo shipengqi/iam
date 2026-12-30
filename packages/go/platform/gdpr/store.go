@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -17,14 +18,14 @@ import (
 // GormStore 是生产持久化 adapter。导出与删除请求走租户句柄；到期清理是
 // 平台级任务，用显式 reason 的系统句柄，并在每条 SQL 上带 tenant_id。
 type GormStore struct {
-	queries db.QueryPort
+	store *db.Store
 }
 
-func NewGormStore(queries db.QueryPort) *GormStore {
-	if queries == nil {
-		panic("gdpr: query port is required")
+func NewGormStore(store *db.Store) *GormStore {
+	if store == nil {
+		panic("gdpr: db store is required")
 	}
-	return &GormStore{queries: queries}
+	return &GormStore{store: store}
 }
 
 func (s *GormStore) tenantQuery(ctx context.Context, tenantID string) (*gorm.DB, error) {
@@ -32,7 +33,7 @@ func (s *GormStore) tenantQuery(ctx context.Context, tenantID string) (*gorm.DB,
 	if err != nil {
 		return nil, err
 	}
-	return db.QueryTenant(bound, s.queries)
+	return db.QueryTenant(bound, s.store)
 }
 
 func (s *GormStore) systemQuery(ctx context.Context) (*gorm.DB, error) {
@@ -40,7 +41,7 @@ func (s *GormStore) systemQuery(ctx context.Context) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.queries.Query(domain.WithSystemCall(ctx), spec)
+	return s.store.Query(domain.WithSystemCall(ctx), spec)
 }
 
 func (s *GormStore) Export(ctx context.Context, tenantID, userID string) (ExportData, error) {
@@ -155,50 +156,112 @@ func (s *GormStore) Export(ctx context.Context, tenantID, userID string) (Export
 	return out, nil
 }
 
-// RequestDeletion 在单事务内登记请求并软删账号。删除账号时递增凭据代际，
-// 让所有既有 token 立即失效；重复请求幂等，不覆盖原保留期。
-func (s *GormStore) RequestDeletion(ctx context.Context, request domain.DeletionRequest) error {
-	q, err := s.tenantQuery(ctx, request.TenantID)
+// RequestDeletion 在单事务内登记删除请求、软删账号、递增凭据代际、推进
+// policy_version 并写入持久审计事实。重复请求由 uow 的操作回执幂等重放，
+// 不重复写审计、不再次递增版本、不覆盖原保留期。
+func (s *GormStore) RequestDeletion(ctx context.Context, request domain.DeletionRequest, audit AuditFact) (time.Time, error) {
+	bound, err := db.BindTenant(ctx, request.TenantID)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	return q.Transaction(func(tx *gorm.DB) error {
-		var pending int64
-		if err := tx.Model(&domain.DeletionRequest{}).
-			Where("user_id = ? AND status = ?", request.UserID, "pending").Count(&pending).Error; err != nil {
-			return err
-		}
-		var user domain.User
-		err := tx.Where("id = ?", request.UserID).First(&user).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			if pending > 0 {
-				return nil
-			}
-			return response.NewAPIError(response.CodeNotFound, "user not found", nil)
-		}
+	actor := audit.ActorID
+	if actor == "" {
+		actor = request.UserID
+	}
+	action := audit.Action
+	if action == "" {
+		action = "user.deletion_requested"
+	}
+	resource := audit.Resource
+	if resource == "" {
+		resource = request.UserID
+	}
+	outcome := audit.Outcome
+	if outcome == "" {
+		outcome = "success"
+	}
+	input, err := json.Marshal(map[string]string{"user_id": request.UserID})
+	if err != nil {
+		return time.Time{}, err
+	}
+	actorCtx := domain.WithIdentityTenant(domain.WithUser(bound, actor), request.TenantID)
+	result, err := uow.New(s.store).Execute(actorCtx, uow.Request{
+		Action:      action,
+		Affected:    []string{request.UserID},
+		OperationID: "deletion_request",
+		Input:       input,
+		Policy:      true,
+		Audit: &uow.AuditFact{
+			Resource: resource, Outcome: outcome, Details: audit.Details,
+			IP: audit.IP, UserAgent: audit.UserAgent,
+		},
+	}, func(txctx context.Context) (json.RawMessage, error) {
+		q, err := db.QueryTenant(txctx, s.store)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&request).Error; err != nil {
-			return err
+		return requestDeletionTx(q, request)
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	var stored struct {
+		RetainUntil time.Time `json:"retain_until"`
+	}
+	if err := json.Unmarshal(result.Value, &stored); err != nil || stored.RetainUntil.IsZero() {
+		return request.RetainUntil, nil
+	}
+	return stored.RetainUntil, nil
+}
+
+func requestDeletionTx(q *gorm.DB, request domain.DeletionRequest) (json.RawMessage, error) {
+	var pending int64
+	if err := q.Model(&domain.DeletionRequest{}).
+		Where("user_id = ? AND status = ?", request.UserID, "pending").Count(&pending).Error; err != nil {
+		return nil, err
+	}
+	var user domain.User
+	err := q.Where("id = ?", request.UserID).First(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if pending > 0 {
+			return existingDeletionResult(q, request)
 		}
-		res := tx.Model(&domain.User{}).
-			Where("tenant_id = ? AND id = ?", request.TenantID, request.UserID).
-			Updates(map[string]any{
-				"deleted_at":         time.Now().UTC(),
-				"credential_version": gorm.Expr("credential_version + 1"),
-				"version":            gorm.Expr("version + 1"),
-			})
-		if res.Error != nil {
-			return res.Error
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := q.Clauses(clause.OnConflict{DoNothing: true}).Create(&request).Error; err != nil {
+		return nil, err
+	}
+	res := q.Model(&domain.User{}).
+		Where("tenant_id = ? AND id = ?", request.TenantID, request.UserID).
+		Updates(map[string]any{
+			"deleted_at":         time.Now().UTC(),
+			"credential_version": gorm.Expr("credential_version + 1"),
+			"version":            gorm.Expr("version + 1"),
+		})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		if pending > 0 {
+			return existingDeletionResult(q, request)
 		}
-		if res.RowsAffected == 0 {
-			if pending > 0 {
-				return nil
-			}
-			return response.NewAPIError(response.CodeNotFound, "user not found", nil)
-		}
-		return nil
+		return nil, response.NewAPIError(response.CodeNotFound, "user not found", nil)
+	}
+	return json.Marshal(map[string]any{
+		"request_id": request.ID, "retain_until": request.RetainUntil,
+	})
+}
+
+func existingDeletionResult(q *gorm.DB, request domain.DeletionRequest) (json.RawMessage, error) {
+	var existing domain.DeletionRequest
+	if err := q.Where("user_id = ? AND status = ?", request.UserID, "pending").First(&existing).Error; err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{
+		"request_id": existing.ID, "retain_until": existing.RetainUntil,
 	})
 }
 
@@ -217,40 +280,56 @@ func (s *GormStore) Due(ctx context.Context, now time.Time, limit int) ([]domain
 
 // Purge 删除用户的可识别业务数据，保留审计哈希链与删除请求事实。
 // 表顺序遵循外键依赖；两条子查询分别处理没有 user_id 列的桥表。
+// 清理角色绑定/成员关系会改变授权面，因此与 policy_version 递增、策略提示和
+// 持久审计事实在同一事务提交；并发清理器重复取到同一行时按 ErrAlreadyPurged 跳过。
 func (s *GormStore) Purge(ctx context.Context, request domain.DeletionRequest) error {
-	q, err := s.systemQuery(ctx)
+	bound, err := db.BindTenant(ctx, request.TenantID)
 	if err != nil {
 		return err
 	}
-	return q.Transaction(func(tx *gorm.DB) error {
-		current, err := lockDeletionRequest(tx, request.TenantID, request.ID)
+	_, err = uow.New(s.store).Execute(bound, uow.Request{
+		Action:   "user.purged",
+		Affected: []string{request.UserID},
+		Policy:   true,
+		Audit: &uow.AuditFact{
+			Resource: request.UserID,
+			Outcome:  "success",
+			Details:  map[string]any{"stage": "purge", "request_id": request.ID},
+		},
+	}, func(txctx context.Context) (json.RawMessage, error) {
+		q, err := s.systemQuery(txctx)
 		if err != nil {
-			return err
+			return nil, err
+		}
+		current, err := lockDeletionRequest(q, request.TenantID, request.ID)
+		if err != nil {
+			return nil, err
 		}
 		if current.Status != "pending" {
-			return ErrAlreadyPurged
+			return nil, ErrAlreadyPurged
 		}
 		for _, statement := range purgeStatements(request.TenantID, request.UserID) {
-			if err := tx.Exec(statement[0].(string), statement[1].([]any)...).Error; err != nil {
-				return err
+			if err := q.Exec(statement[0].(string), statement[1].([]any)...).Error; err != nil {
+				return nil, err
 			}
 		}
-		if err := tx.Unscoped().Where("tenant_id = ? AND id = ?", request.TenantID, request.UserID).
+		if err := q.Unscoped().Where("tenant_id = ? AND id = ?", request.TenantID, request.UserID).
 			Delete(&domain.User{}).Error; err != nil {
-			return err
+			return nil, err
 		}
 		completed := time.Now().UTC()
-		res := tx.Model(&domain.DeletionRequest{}).
+		res := q.Model(&domain.DeletionRequest{}).
 			Where("id = ? AND tenant_id = ? AND status = ?", request.ID, request.TenantID, "pending").
 			Updates(map[string]any{"status": "purged", "completed_at": completed})
 		if res.Error != nil {
-			return res.Error
+			return nil, res.Error
 		}
 		if res.RowsAffected == 0 {
-			return ErrAlreadyPurged
+			return nil, ErrAlreadyPurged
 		}
-		return nil
+		return json.RawMessage(`{"purged":true}`), nil
 	})
+	return err
 }
 
 // lockDeletionRequest 对请求行加 FOR UPDATE SKIP LOCKED：并发清理器不会同时

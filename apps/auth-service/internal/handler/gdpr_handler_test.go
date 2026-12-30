@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
@@ -15,20 +16,30 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/gdpr"
 )
 
-func gdprFixture(t *testing.T) (*handler.OIDCRouter, *sso.MemoryStore, string) {
+func gdprSession(t *testing.T, sessions *sso.MemoryStore, authTime time.Time) string {
 	t.Helper()
-	sessions := sso.NewMemoryStore()
-	session, err := sessions.Create(domain.WithCredentialVersion(context.Background(), 1), "t1", "u1", time.Hour)
+	ctx := authn.WithContext(
+		domain.WithCredentialVersion(context.Background(), 1),
+		authn.NewContext("t1", "u1", 1, authTime.UTC(), authn.MethodPassword),
+	)
+	session, err := sessions.Create(ctx, "t1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return session.ID
+}
+
+func gdprFixture(t *testing.T) (*handler.OIDCRouter, *sso.MemoryStore, *gdpr.MemoryStore, string) {
+	t.Helper()
+	sessions := sso.NewMemoryStore()
+	sessionID := gdprSession(t, sessions, time.Now().UTC())
 	store := gdpr.NewMemoryStore()
 	store.SetExport("t1", "u1", gdpr.ExportData{
 		User: domain.User{ID: "u1", TenantID: "t1", Email: "user@example.com", PasswordHash: "SECRET_HASH"},
 	})
 	svc := gdpr.New(store, sessions)
 	router := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{Sessions: sessions, GDPR: svc})
-	return router, sessions, session.ID
+	return router, sessions, store, sessionID
 }
 
 func gdprRequest(method, path, sessionID string) *http.Request {
@@ -41,7 +52,7 @@ func gdprRequest(method, path, sessionID string) *http.Request {
 }
 
 func TestDataExportRequiresSessionAndRedactsSecrets(t *testing.T) {
-	router, _, sessionID := gdprFixture(t)
+	router, _, _, sessionID := gdprFixture(t)
 
 	unauthorized := httptest.NewRecorder()
 	router.ServeHTTP(unauthorized, gdprRequest(http.MethodGet, "/api/v1/me/data-export", ""))
@@ -62,8 +73,29 @@ func TestDataExportRequiresSessionAndRedactsSecrets(t *testing.T) {
 	}
 }
 
+func TestDeletionRequestRequiresRecentAuth(t *testing.T) {
+	router, sessions, store, _ := gdprFixture(t)
+	staleID := gdprSession(t, sessions, time.Now().UTC().Add(-20*time.Minute))
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, gdprRequest(http.MethodPost, "/api/v1/me/deletion-request", staleID))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("stale deletion status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "reauthentication_required") {
+		t.Fatalf("stale deletion missing reauthentication_required: %s", rec.Body.String())
+	}
+	if _, err := sessions.Get(context.Background(), "t1", staleID); err != nil {
+		t.Fatalf("stale deletion must not revoke session: %v", err)
+	}
+	requests, err := store.Due(context.Background(), time.Now().UTC().Add(365*24*time.Hour), 10)
+	if err != nil || len(requests) != 0 {
+		t.Fatalf("stale deletion recorded request: %v, %v", requests, err)
+	}
+}
+
 func TestDeletionRequestRevokesSession(t *testing.T) {
-	router, sessions, sessionID := gdprFixture(t)
+	router, sessions, _, sessionID := gdprFixture(t)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, gdprRequest(http.MethodPost, "/api/v1/me/deletion-request", sessionID))
 	if rec.Code != http.StatusOK {

@@ -559,14 +559,19 @@ func (m *Module) loadActiveUser(ctx context.Context, userID string) (*domain.Use
 
 // RequireRecentAuth 是会话类高敏操作的统一近期真实认证门禁：
 // 凭据代际、已验证方法、认证时间窗口与时钟偏移都在这一处。
-func (m *Module) RequireRecentAuth(c authn.Context) error {
-	now := m.now().UTC()
+func RequireRecentAuth(c authn.Context, now time.Time) error {
+	now = now.UTC()
 	if c.CredentialVersion <= 0 || len(c.Methods) == 0 || c.AuthTime.IsZero() ||
 		c.AuthTime.After(now.Add(time.Minute)) || now.Sub(c.AuthTime) > RecentAuthWindow {
 		return response.NewAPIError(response.CodeUnauthorized,
 			"recent authentication is required", map[string]any{"reauthentication_required": true})
 	}
 	return nil
+}
+
+// RequireRecentAuth 在模块内复用同一门禁与注入时钟。
+func (m *Module) RequireRecentAuth(c authn.Context) error {
+	return RequireRecentAuth(c, m.now())
 }
 
 func passwordOnlyContext(session *sso.Session) authn.Context {

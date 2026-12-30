@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -97,10 +98,31 @@ type ExportData struct {
 	Audit               []AuditView                  `json:"audit"`
 }
 
+// AuditFact 是删除请求、账号软删与持久审计同事务提交的最小事实集。
+// ActorID 是发起删除的账号本人；IP/UserAgent 来自可信请求上下文。
+type AuditFact struct {
+	ActorID   string
+	Action    string
+	Resource  string
+	Outcome   string
+	IP        string
+	UserAgent string
+	Details   map[string]any
+}
+
+// RequestMeta 是删除请求的来源信息，只进入审计事实，不参与授权判定。
+type RequestMeta struct {
+	IP        string
+	UserAgent string
+}
+
 // Store 是导出与删除的持久化 seam。
 type Store interface {
 	Export(ctx context.Context, tenantID, userID string) (ExportData, error)
-	RequestDeletion(ctx context.Context, request domain.DeletionRequest) error
+	// RequestDeletion 在同一数据库事务内登记删除请求、软删账号、递增凭据代际、
+	// 推进 policy_version 并写入审计事实，返回已持久化的保留截止时间。
+	// 重复请求幂等，不覆盖原保留期。
+	RequestDeletion(ctx context.Context, request domain.DeletionRequest, audit AuditFact) (time.Time, error)
 	Due(ctx context.Context, now time.Time, limit int) ([]domain.DeletionRequest, error)
 	Purge(ctx context.Context, request domain.DeletionRequest) error
 }
@@ -153,14 +175,13 @@ func (s *Service) Export(ctx context.Context, tenantID, userID, format string) (
 	}
 }
 
-// RequestDeletion 撤销会话、软删除账号并登记到期硬删。会话撤销失败即拒绝，
-// 避免在请求未登记时留下仍可使用的登录态；重复请求由 store 幂等处理。
-func (s *Service) RequestDeletion(ctx context.Context, tenantID, userID string) (time.Time, error) {
+// RequestDeletion 在同一数据库事务内登记删除请求、软删账号、递增凭据代际、
+// 推进 policy_version 并写入持久审计；提交成功后再清理 Redis 会话。
+// 提交前的任何失败都回滚全部数据库事实，当前会话仍有效、可安全重试；
+// 提交后的 Redis 清理是幂等的后置步骤，失败只记录可观测告警，不撤销已提交的删除。
+func (s *Service) RequestDeletion(ctx context.Context, tenantID, userID string, meta ...RequestMeta) (time.Time, error) {
 	if s.sessions == nil {
 		return time.Time{}, ErrSessionRevokerRequired
-	}
-	if err := s.sessions.DeleteUserSessions(ctx, tenantID, userID); err != nil {
-		return time.Time{}, err
 	}
 	now := s.now().UTC()
 	id, err := newID()
@@ -168,11 +189,44 @@ func (s *Service) RequestDeletion(ctx context.Context, tenantID, userID string) 
 		return time.Time{}, err
 	}
 	retainUntil := now.Add(s.retention)
-	err = s.store.RequestDeletion(ctx, domain.DeletionRequest{
+	request := domain.DeletionRequest{
 		ID: id, TenantID: tenantID, UserID: userID,
 		RequestedAt: now, RetainUntil: retainUntil, Status: "pending",
-	})
-	return retainUntil, err
+	}
+	var requestMeta RequestMeta
+	if len(meta) > 0 {
+		requestMeta = meta[0]
+	}
+	audit := AuditFact{
+		ActorID: userID, Action: "user.deletion_requested",
+		Resource: userID, Outcome: "success",
+		IP: requestMeta.IP, UserAgent: requestMeta.UserAgent,
+		Details: map[string]any{"retain_until": retainUntil.UTC().Format("2006-01-02T15:04:05Z")},
+	}
+	persisted, err := s.store.RequestDeletion(ctx, request, audit)
+	if err != nil {
+		var apiErr *response.APIError
+		if errors.As(err, &apiErr) && apiErr != nil {
+			return time.Time{}, apiErr
+		}
+		unavailable := response.NewAPIError(response.CodeStateUnavailable,
+			"deletion request could not be persisted", nil)
+		unavailable.Cause = err
+		return time.Time{}, unavailable
+	}
+	// 权威状态（软删 + 凭据代际 + policy_version + 审计）已提交；Redis 清理
+	// 失败不会让已删账号重新可用，记录后可安全重试（DeleteUserSessions 幂等）。
+	// 使用不随请求取消的独立超时，避免客户端断开让后置清理被跳过。
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.sessions.DeleteUserSessions(cleanupCtx, tenantID, userID); err != nil {
+		slog.Warn("gdpr: post-commit session cleanup failed",
+			"tenant", tenantID, "user", userID, "error", err)
+	}
+	if persisted.IsZero() {
+		persisted = retainUntil
+	}
+	return persisted, nil
 }
 
 // PurgeDue 处理到期请求，返回本次硬删的用户数。并发清理器重复取到同一行时，

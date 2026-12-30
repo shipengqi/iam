@@ -13,6 +13,7 @@ type MemoryStore struct {
 	mu       sync.Mutex
 	exports  map[string]ExportData
 	requests []domain.DeletionRequest
+	audits   []AuditFact
 	purged   []string
 }
 
@@ -32,16 +33,24 @@ func (m *MemoryStore) Export(_ context.Context, tenantID, userID string) (Export
 	return m.exports[tenantID+"\x00"+userID], nil
 }
 
-func (m *MemoryStore) RequestDeletion(_ context.Context, request domain.DeletionRequest) error {
+func (m *MemoryStore) RequestDeletion(_ context.Context, request domain.DeletionRequest, audit AuditFact) (time.Time, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, existing := range m.requests {
 		if existing.TenantID == request.TenantID && existing.UserID == request.UserID && existing.Status == "pending" {
-			return nil
+			return existing.RetainUntil, nil
 		}
 	}
 	m.requests = append(m.requests, request)
-	return nil
+	m.audits = append(m.audits, audit)
+	return request.RetainUntil, nil
+}
+
+// Audits 返回测试中记录的同事务审计事实快照。
+func (m *MemoryStore) Audits() []AuditFact {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]AuditFact(nil), m.audits...)
 }
 
 func (m *MemoryStore) Due(_ context.Context, now time.Time, limit int) ([]domain.DeletionRequest, error) {

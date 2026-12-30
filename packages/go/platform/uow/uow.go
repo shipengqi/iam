@@ -27,25 +27,28 @@ var (
 type activeUowKey struct{}
 
 type activeUow struct {
-	store          *db.Store
-	tenantID       string
-	policy         *bool
-	hasNativeAudit bool
+	store    *db.Store
+	tenantID string
+	policy   *bool
 }
 
-// AuditFact selects the existing audit.logged schema for a non-policy mutation.
+// AuditFact selects the existing audit.logged schema for a mutation. It may
+// accompany a policy change: the transaction still commits the policy hint
+// alongside the audit fact so policy propagation is never replaced.
 // Identity, event ID and time are always supplied by the transaction module.
 type AuditFact struct {
-	Resource string
-	Outcome  string
-	Details  map[string]any
+	Resource  string
+	Outcome   string
+	Details   map[string]any
+	IP        string
+	UserAgent string
 }
 
 type Request struct {
 	Action   string
 	Affected []string
 	// Audit preserves native audit subscribers; nil uses the domain-change fact.
-	// It cannot replace the policy hint of a policy-changing transaction.
+	// A policy-changing transaction still commits its policy hint in addition.
 	Audit *AuditFact
 	// OperationID is scoped to the trusted actor, identity domain, target tenant
 	// and action. Input must describe the complete intent, excluding secrets.
@@ -123,9 +126,6 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		if req.OperationID != "" || req.Audit != nil {
 			return result, ErrNestedOperationUnsupported
 		}
-		if req.Policy && outer.hasNativeAudit {
-			return result, errors.New("uow: native audit fact cannot replace a policy change")
-		}
 		var value json.RawMessage
 		policy := req.Policy
 		err := s.db.Within(ctx, nil, func(txctx context.Context) error {
@@ -134,9 +134,6 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 			value, fnErr = fn(txctx)
 			if fnErr != nil {
 				return fnErr
-			}
-			if policy && outer.hasNativeAudit {
-				return errors.New("uow: native audit fact cannot replace a policy change")
 			}
 			return nil
 		})
@@ -209,10 +206,9 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		policy := req.Policy
 		txctx = context.WithValue(txctx, policyKey{}, &policy)
 		txctx = context.WithValue(txctx, activeUowKey{}, &activeUow{
-			store:          s.db,
-			tenantID:       tid,
-			policy:         &policy,
-			hasNativeAudit: req.Audit != nil,
+			store:    s.db,
+			tenantID: tid,
+			policy:   &policy,
 		})
 		value, err := fn(txctx)
 		if err != nil {
@@ -253,9 +249,6 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 		}
 		auditType, auditPayload := mq.EventDomainChanged, payload
 		if req.Audit != nil {
-			if policy {
-				return errors.New("uow: native audit fact cannot replace a policy change")
-			}
 			details := make(map[string]any, len(req.Audit.Details)+3)
 			for key, value := range req.Audit.Details {
 				details[key] = value
@@ -269,6 +262,7 @@ func (s *Store) Execute(ctx context.Context, req Request, fn func(context.Contex
 			auditPayload, err = json.Marshal(auditchain.AuditEvent{
 				ID: auditID, TenantID: tid, ActorID: actor, Action: req.Action,
 				Resource: req.Audit.Resource, Outcome: req.Audit.Outcome,
+				IP: req.Audit.IP, UserAgent: req.Audit.UserAgent,
 				OccurredAt: now, Details: details,
 			})
 			if err != nil {
