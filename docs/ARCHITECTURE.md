@@ -484,6 +484,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 能力 | 状态 | 现行依据 |
 |---|---|---|
 | 租户、组织、用户与成员生命周期 | 已验收 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[E1](contracts/E1-ADMIN-CLIENT-CONTRACT.md) |
+| SCIM 2.0 用户/组列表查询下推 | 已实现，真实 PG/MySQL 大数据量验收待 | 常见过滤/计数/排序/分页下推 SQL（固定 4～5 条查询、仅水合当前页）；派生属性与复杂表达式回退全量扫描；scim 包等价性与 5 万规模压测入口（需 `TEST_PG_DSN` / `SCIM_PERF_TEST`） |
 | OIDC/OAuth2 核心（授权码 + PKCE、Refresh 轮换、Userinfo、JWKS） | 已验收 | [C1](contracts/OIDC-C1-CONTRACT.md)、[C2](contracts/C2-AUTH-CONTRACT.md)、§16.8（签名密钥生命周期跨副本权威版本复核） |
 | 机器身份（`client_credentials` service account）的签发与验签 | 已实现，真实 PG/Redis 验收待 | §6、[C1](contracts/OIDC-C1-CONTRACT.md) |
 | SSO、静默认证、单点登出与 Back-Channel | 已验收 | [C2](contracts/C2-AUTH-CONTRACT.md)、[E2](contracts/E2-LOGOUT-BACKCHANNEL-CONTRACT.md) |

@@ -75,6 +75,24 @@ func (s *groupSource) All(ctx context.Context) ([]any, error) {
 	return out, nil
 }
 
+func (s *groupSource) listPage(ctx context.Context, query pageQuery) (pageResult, bool, error) {
+	page, supported, err := s.provisioner.QueryGroups(ctx, service.SCIMListQuery{
+		Filter:    toServiceFilter(query.node),
+		SortBy:    query.sortBy,
+		SortOrder: query.sortOrder,
+		Offset:    query.offset,
+		Limit:     query.limit,
+	})
+	if err != nil || !supported {
+		return pageResult{}, supported, err
+	}
+	resources := make([]any, 0, len(page.Records))
+	for _, rec := range page.Records {
+		resources = append(resources, groupResourceFromRecord(rec))
+	}
+	return pageResult{resources: resources, total: page.Total}, true, nil
+}
+
 func (r *Router) listGroups(c *gin.Context) {
 	criteria, err := criteriaFromRequest(c)
 	if err != nil {

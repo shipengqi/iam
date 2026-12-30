@@ -91,6 +91,26 @@ func (s *userSource) All(ctx context.Context) ([]any, error) {
 	return out, nil
 }
 
+// listPage 将可精确下推的过滤/排序/分页交给仓储 SQL；不支持的表达式返回
+// supported=false，由 queryLister 回退到 All。
+func (s *userSource) listPage(ctx context.Context, query pageQuery) (pageResult, bool, error) {
+	page, supported, err := s.provisioner.QueryUsers(ctx, service.SCIMListQuery{
+		Filter:    toServiceFilter(query.node),
+		SortBy:    query.sortBy,
+		SortOrder: query.sortOrder,
+		Offset:    query.offset,
+		Limit:     query.limit,
+	})
+	if err != nil || !supported {
+		return pageResult{}, supported, err
+	}
+	resources := make([]any, 0, len(page.Records))
+	for _, rec := range page.Records {
+		resources = append(resources, userResourceFromRecord(rec))
+	}
+	return pageResult{resources: resources, total: page.Total}, true, nil
+}
+
 func (r *Router) listUsers(c *gin.Context) {
 	criteria, err := criteriaFromRequest(c)
 	if err != nil {

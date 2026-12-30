@@ -121,35 +121,7 @@ func (p *SCIMProvisioner) ListUsers(ctx context.Context, offset, limit int) ([]S
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
-		return []SCIMUserRecord{}, nil
-	}
-	ids := make([]string, len(rows))
-	for i := range rows {
-		ids[i] = rows[i].ID
-	}
-	extsByUser, err := p.userExts.ListByUserIDs(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	groupsByUser, err := p.groups.ListGroupsForMembers(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	tenantID, _ := domain.TenantIDFromContext(ctx)
-	out := make([]SCIMUserRecord, len(rows))
-	for i := range rows {
-		u := rows[i]
-		var ext *domain.SCIMUserExt
-		if found, ok := extsByUser[u.ID]; ok {
-			cp := found
-			ext = &cp
-		} else {
-			ext = &domain.SCIMUserExt{TenantID: tenantID, UserID: u.ID}
-		}
-		out[i] = SCIMUserRecord{User: u, Ext: ext, Groups: groupsByUser[u.ID]}
-	}
-	return out, nil
+	return p.hydrateUsers(ctx, rows)
 }
 
 // CreateUser 在同一事务内校验 externalId 唯一性、创建共享用户账号并落盘 SCIM 扩展行。
@@ -425,34 +397,7 @@ func (p *SCIMProvisioner) ListGroups(ctx context.Context, offset, limit int) ([]
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
-		return []SCIMGroupRecord{}, nil
-	}
-	groupIDs := make([]string, len(rows))
-	for i := range rows {
-		groupIDs[i] = rows[i].ID
-	}
-	allMembers, err := p.groups.ListMembersForGroups(ctx, groupIDs)
-	if err != nil {
-		return nil, err
-	}
-	membersByGroup := make(map[string][]domain.SCIMGroupMember, len(rows))
-	for _, m := range allMembers {
-		membersByGroup[m.GroupID] = append(membersByGroup[m.GroupID], m)
-	}
-	displays, err := p.memberDisplays(ctx, allMembers)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]SCIMGroupRecord, len(rows))
-	for i := range rows {
-		out[i] = SCIMGroupRecord{
-			Group:    rows[i],
-			Members:  membersByGroup[rows[i].ID],
-			Displays: displays,
-		}
-	}
-	return out, nil
+	return p.hydrateGroups(ctx, rows)
 }
 
 func (p *SCIMProvisioner) CreateGroup(ctx context.Context, displayName string, externalID *string, refs []SCIMMemberRef) (SCIMGroupRecord, error) {

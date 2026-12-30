@@ -48,6 +48,26 @@ type InvalidCriteria struct {
 
 func (e *InvalidCriteria) Error() string { return e.Message }
 
+// pageSource 是可选的数据源下推能力。实现它时，查询 module 先请求已
+// 过滤/排序/分页的一页；返回 supported=false 表示该表达式不能精确下推，
+// 调用方回退到 Source.All 全量扫描，保持协议语义不变。
+type pageSource interface {
+	listPage(ctx context.Context, query pageQuery) (pageResult, bool, error)
+}
+
+type pageQuery struct {
+	node      *filterNode
+	sortBy    string
+	sortOrder string
+	offset    int
+	limit     int
+}
+
+type pageResult struct {
+	resources []any
+	total     int
+}
+
 type queryLister struct {
 	source       Source
 	projectCount *int
@@ -67,7 +87,8 @@ func (l *queryLister) List(ctx context.Context, criteria Criteria) (Page, error)
 	if len(criteria.Attributes) > 0 && len(criteria.ExcludedAttributes) > 0 {
 		return Page{}, invalidCriteria("attributes and excludedAttributes are mutually exclusive")
 	}
-	if _, _, err := validateSort(criteria.SortBy, criteria.SortOrder); err != nil {
+	sortBy, sortOrder, err := validateSort(criteria.SortBy, criteria.SortOrder)
+	if err != nil {
 		return Page{}, invalidCriteria(err.Error())
 	}
 	if criteria.StartIndex < 1 {
@@ -75,6 +96,30 @@ func (l *queryLister) List(ctx context.Context, criteria Criteria) (Page, error)
 	}
 	if criteria.Count < 1 {
 		criteria.Count = 1
+	}
+
+	// 常见过滤、计数、排序与分页优先下推到 SQL；不能精确保持语义的
+	// 表达式由数据源返回 supported=false 后走下面的全量回退路径。
+	if pushdown, ok := l.source.(pageSource); ok {
+		result, supported, err := pushdown.listPage(ctx, pageQuery{
+			node: node, sortBy: sortBy, sortOrder: sortOrder,
+			offset: criteria.StartIndex - 1, limit: criteria.Count,
+		})
+		if err != nil {
+			return Page{}, err
+		}
+		if supported {
+			projected, err := l.project(result.resources, criteria)
+			if err != nil {
+				return Page{}, err
+			}
+			return Page{
+				Resources:    projected,
+				TotalResults: result.total,
+				StartIndex:   criteria.StartIndex,
+				ItemsPerPage: criteria.Count,
+			}, nil
+		}
 	}
 
 	all, err := l.source.All(ctx)
@@ -89,16 +134,9 @@ func (l *queryLister) List(ctx context.Context, criteria Criteria) (Page, error)
 	// 先切片再投影：请求一页只需要裁剪这一页的属性，不能为全集做 N 次 JSON
 	// 序列化与 map 构造（ADMIN-13）。
 	pageResources := slicePage(sorted, criteria.StartIndex, criteria.Count)
-	projected := make([]any, 0, len(pageResources))
-	for _, resource := range pageResources {
-		if l.projectCount != nil {
-			*l.projectCount++
-		}
-		item, err := projectResource(resource, criteria.Attributes, criteria.ExcludedAttributes)
-		if err != nil {
-			return Page{}, invalidCriteria(err.Error())
-		}
-		projected = append(projected, item)
+	projected, err := l.project(pageResources, criteria)
+	if err != nil {
+		return Page{}, err
 	}
 	return Page{
 		Resources:    projected,
@@ -106,6 +144,21 @@ func (l *queryLister) List(ctx context.Context, criteria Criteria) (Page, error)
 		StartIndex:   criteria.StartIndex,
 		ItemsPerPage: criteria.Count,
 	}, nil
+}
+
+func (l *queryLister) project(resources []any, criteria Criteria) ([]any, error) {
+	projected := make([]any, 0, len(resources))
+	for _, resource := range resources {
+		if l.projectCount != nil {
+			*l.projectCount++
+		}
+		item, err := projectResource(resource, criteria.Attributes, criteria.ExcludedAttributes)
+		if err != nil {
+			return nil, invalidCriteria(err.Error())
+		}
+		projected = append(projected, item)
+	}
+	return projected, nil
 }
 
 func invalidCriteria(message string) error {
