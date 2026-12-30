@@ -22,7 +22,7 @@ Content-Type: application/json
 - OAuth token 的业务 scope 只能引用该应用 active 权限点目录中的 code；未注册 code 在授权/兑换阶段返回 `invalid_scope`。
 - 授权码与 `client_credentials` 签发时，请求 scope 与主体实际 RBAC 权限取交集：`openid/profile/email/phone` 与 `console:admin` 保留，未授予的业务 code 从 scope 中消失，不拒绝整个授权。
 - 资源端用 `/oauth2/authorize-check` 做集中判定时，带业务 scope 的 token 必须覆盖目标权限坐标，否则返回 `SCOPE_INSUFFICIENT`。
-- 只有 OIDC 内建 scope 的 IAM 管理面 token 继续由管理面 RBAC 判定，不要求业务 scope。
+- 仅可信受众为 `iam-admin` 的 IAM 管理面 token 继续由管理面 RBAC 判定，不要求业务 scope；其他受众（含默认 `iam-userinfo` 与自定义资源受众）一律按业务资源要求 scope 覆盖，不能因 token 只含 OIDC 内建 scope 或业务 scope 在交集签发时被全部裁掉而跳过覆盖检查。
 
 ## 3. 发布 RFC 9728 元数据
 

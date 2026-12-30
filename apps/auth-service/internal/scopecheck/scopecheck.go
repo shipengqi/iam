@@ -56,10 +56,10 @@ func Covers(scope, resource, action string) bool {
 
 // HasBusinessScope 报告 token 是否声明了业务权限点。
 //
-// IAM 自己的管理面 token（console / pages-web）只带 OIDC 内建 scope，
-// 它们的授权面由管理面 RBAC 表达；应用签发的 token 必然带业务 scope，
-// 才需要再过一层 OAuth 授权面判定。这个区分只依据 token 自身的内容，
-// 攻击者无法靠删掉 scope 来绕过（token 由 IAM 签名）。
+// 该函数只描述 scope 内容，不能用来区分管理面与业务资源：业务 token 可能
+// 只申请 OIDC 内建 scope，或业务 scope 在 Narrow 后全部被裁掉。Authorize
+// 按可信 audience（iam-admin）识别管理面 token；这里的判定仍用于
+// client_credentials 签发时拒绝「请求了业务 scope 但一个都未授予」的授权。
 func HasBusinessScope(scope string) bool {
 	for _, code := range strings.Fields(scope) {
 		if !Builtins[code] {

@@ -172,7 +172,9 @@ func TestIntrospectWithRealDecider(t *testing.T) {
 type introspectVerifier struct{ subject, tenant string }
 
 func (v *introspectVerifier) VerifyToken(context.Context, string) (oidc.TokenClaims, error) {
-	return oidc.TokenClaims{Subject: v.subject, TenantID: v.tenant}, nil
+	// 夹具代表管理面 token（iam-admin 受众 + 内建 scope）：这些用例验证决策器
+	// 接线与策略结果；业务资源的 scope 覆盖门禁由自定义受众用例覆盖。
+	return oidc.TokenClaims{Subject: v.subject, TenantID: v.tenant, Audience: oidc.AdminAudience, Scope: "openid"}, nil
 }
 
 type introspectStates struct{}
@@ -279,6 +281,13 @@ func TestAuthorizeCheckWithRealKeyManagerAndCustomAudience(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign other token: %v", err)
 	}
+	builtinOnlyToken, err := keys.SignWithContext(context.Background(), oidc.TokenClaims{
+		Subject: "u_orders", TenantID: "t1", Audience: customAud,
+		Audiences: []string{customAud}, Scope: "openid profile", Purpose: "access",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("sign builtin-only token: %v", err)
+	}
 
 	server := grpcserver.NewServer(grpcserver.ServerDeps{
 		Verifier: keys, States: &introspectStates{}, Sessions: sso.NewMemoryStore(),
@@ -310,6 +319,12 @@ func TestAuthorizeCheckWithRealKeyManagerAndCustomAudience(t *testing.T) {
 	wOutside := introspectReq(r, `{"tenant_id":"t1","token":"`+orderToken+`","audience":"https://billing.example.com","resource":"/api/v1/orders/:id","action":"GET"}`)
 	if wOutside.Code != http.StatusForbidden {
 		t.Fatalf("unregistered audience status = %d, want 403: %s", wOutside.Code, wOutside.Body.String())
+	}
+
+	// 4) 业务资源受众 token 只带内建 scope：即使 RBAC 放行也必须被 scope 覆盖拒绝。
+	wBuiltin := introspectReq(r, `{"tenant_id":"t1","token":"`+builtinOnlyToken+`","audience":"`+customAud+`","resource":"/api/v1/orders/:id","action":"GET","permission_resource":"orders:read","permission_action":"read"}`)
+	if wBuiltin.Code != http.StatusUnauthorized || !bytes.Contains(wBuiltin.Body.Bytes(), []byte(`"SCOPE_INSUFFICIENT"`)) {
+		t.Fatalf("builtin-only business token = %d %s, want 401 SCOPE_INSUFFICIENT", wBuiltin.Code, wBuiltin.Body.String())
 	}
 }
 

@@ -464,10 +464,11 @@ func (s *Server) authorizeResolved(
 	if semantic := strings.TrimSpace(req.GetPermissionAction()); semantic != "" {
 		action = semantic
 	}
-	// OAuth 授权面：应用签发的 token 带业务 scope，请求的语义坐标必须被
-	// scope 覆盖。IAM 管理面 token 只带 OIDC 内建 scope，授权面由管理面
-	// RBAC 表达（见 scopecheck.HasBusinessScope 的注释），不在此重复判定。
-	if scopecheck.HasBusinessScope(resolved.Claims.Scope) &&
+	// OAuth 授权面：只有可信受众为 IAM 管理面（iam-admin）的 token 由管理面
+	// RBAC 直接判定；业务资源 token（含 iam-userinfo 与自定义资源受众）一律
+	// 要求 scope 覆盖请求坐标。不能按「scope 里有没有业务码」区分管理面：
+	// 业务 token 可能只申请 openid，或业务 scope 在 Narrow 后全部被裁掉。
+	if !isManagementToken(resolved.Claims) &&
 		!scopecheck.Covers(resolved.Claims.Scope, resource, action) {
 		return &authpb.AuthorizeResponse{
 			Allowed: false, UserId: resolved.Claims.Subject, TenantId: tenantID,
@@ -488,4 +489,12 @@ func (s *Server) authorizeResolved(
 		PolicyVersion: decision.Version, Roles: decision.Roles,
 		ActorType: identity.ActorTypeFor(resolved.Claims),
 	}, nil
+}
+
+// isManagementToken 依据已验签 token 的主受众区分管理面与业务资源。
+// 管理面（console/pages-web）token 由 iam-admin 受众签发，其授权面由管理面
+// RBAC 表达；其他受众都按业务资源处理。受众来自 IAM 签名的 claims，
+// 且应用注册禁止第三方登记 iam-admin，调用方无法通过 scope 内容伪造身份。
+func isManagementToken(claims oidc.TokenClaims) bool {
+	return claims.Audience == oidc.AdminAudience
 }

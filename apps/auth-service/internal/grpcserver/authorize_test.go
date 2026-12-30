@@ -7,6 +7,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
+	"github.com/iam-platform/iam/apps/auth-service/internal/scopecheck"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
@@ -97,7 +98,7 @@ func authorizeReq() *authpb.AuthorizeRequest {
 // TestAuthorizeUsesTokenIdentity 证明 subject/tenant 来自 token，
 // 请求里没有 user_id 字段可伪造；策略判定收到的身份就是 claims.Subject。
 func TestAuthorizeUsesTokenIdentity(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_from_token", TenantID: "t1", Roles: []string{"token_stale_role"}}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_from_token", TenantID: "t1", Audience: oidc.AdminAudience, Roles: []string{"token_stale_role"}}}
 	// token 里的角色是陈旧值；响应必须带回策略快照的权威角色，绝不合并 token 旧值。
 	states := &fakeStates{active: map[string]bool{"u_from_token": true}}
 	checker := &fakePolicyChecker{allow: true, roles: []string{"db_authoritative_role"}}
@@ -131,7 +132,7 @@ func TestAuthorizeUsesTokenIdentity(t *testing.T) {
 
 // An ordinary same-named role must go through policy and cannot become platform authority.
 func TestB2AuthorizeBusinessSuperadminHasNoBypass(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t1", Roles: []string{"superadmin"}}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t1", Audience: oidc.AdminAudience, Roles: []string{"superadmin"}}}
 	states := &fakeStates{active: map[string]bool{"u_admin": true}}
 	checker := &fakePolicyChecker{roles: []string{"superadmin"}}
 	client := newAuthorizeClient(t, verifier, states, checker)
@@ -152,7 +153,7 @@ func TestB2AuthorizeBusinessSuperadminHasNoBypass(t *testing.T) {
 
 // 租户自助配置路由必须走策略判定，不能被平台租户短路吞掉。
 func TestAuthorizeTenantScopedConfigUsesPolicy(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	states := &fakeStates{active: map[string]bool{"u1": true}}
 	checker := &fakePolicyChecker{allow: true, roles: []string{"admin"}}
 	client := newAuthorizeClient(t, verifier, states, checker)
@@ -180,7 +181,7 @@ func TestAuthorizeTenantScopedConfigUsesPolicy(t *testing.T) {
 // 平台端点（/api/v1/tenants）由 admin handler 按 path 参数操作目标租户，
 // 而不是让 Authorize 接受不一致的 tenant_id。
 func TestAuthorizeSuperadminStillRequiresTokenTenantMatch(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t_admin"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_admin", TenantID: "t_admin", Audience: oidc.AdminAudience}}
 	states := &fakeStates{active: map[string]bool{"u_admin": true}}
 	checker := &fakePolicyChecker{roles: []string{"superadmin"}}
 	client := newAuthorizeClient(t, verifier, states, checker)
@@ -212,7 +213,7 @@ func TestAuthorizeNoSnapshotFailsClosed(t *testing.T) {
 
 // TestAuthorizeRolesErrorFailClosed 角色查询失败返回 503，不降级为空角色放行。
 func TestAuthorizeRolesErrorFailClosed(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	states := &fakeStates{active: map[string]bool{"u1": true}}
 	checker := &fakePolicyChecker{allow: true, rolesErr: &response.APIError{Code: response.CodeStateUnavailable}}
 	client := newAuthorizeClient(t, verifier, states, checker)
@@ -231,7 +232,7 @@ func TestAuthorizeRolesErrorFailClosed(t *testing.T) {
 
 // TestAuthorizeTenantMismatch 请求 tenant 与 token tid 不一致时拒绝，且不调策略。
 func TestAuthorizeTenantMismatch(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	checker := &fakePolicyChecker{allow: true}
 	client := newAuthorizeClient(t, verifier, &fakeStates{active: map[string]bool{"u1": true}}, checker)
 
@@ -251,7 +252,7 @@ func TestAuthorizeTenantMismatch(t *testing.T) {
 
 // TestAuthorizeDisabledUser 用户停用仍走 DB 直读即时生效，不调策略。
 func TestAuthorizeDisabledUser(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	checker := &fakePolicyChecker{allow: true}
 	client := newAuthorizeClient(t, verifier, &fakeStates{active: map[string]bool{"u1": false}}, checker)
 
@@ -269,7 +270,7 @@ func TestAuthorizeDisabledUser(t *testing.T) {
 
 // TestAuthorizePolicyErrorFailClosed 策略判定失败返回 503，不放行。
 func TestAuthorizePolicyErrorFailClosed(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	checker := &fakePolicyChecker{err: &response.APIError{Code: response.CodeStateUnavailable}}
 	client := newAuthorizeClient(t, verifier, &fakeStates{active: map[string]bool{"u1": true}}, checker)
 
@@ -285,7 +286,7 @@ func TestAuthorizePolicyErrorFailClosed(t *testing.T) {
 // TestAuthorizeDenyIsNotError 策略拒绝是正常结果（allowed=false、error_code 空），
 // 不是系统错误——调用方据此返回 403 而非 503。
 func TestAuthorizeDenyIsNotError(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	checker := &fakePolicyChecker{allow: false}
 	client := newAuthorizeClient(t, verifier, &fakeStates{active: map[string]bool{"u1": true}}, checker)
 
@@ -301,7 +302,7 @@ func TestAuthorizeDenyIsNotError(t *testing.T) {
 // TestAuthorizeRejectsConflictingTenantContext 调用上下文已有其他租户时，
 // 声明的 token 租户不能覆盖它；这与 Snapshot/GormSource 的隔离防线一致。
 func TestAuthorizeRejectsConflictingTenantContext(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	checker := &fakePolicyChecker{allow: true, roles: []string{"viewer"}}
 	// context value 不经 gRPC wire 传输，直接调用服务端方法模拟同进程内
 	// 上层已绑定其他租户的可信调用路径。
@@ -334,7 +335,7 @@ func (f *fakePlatformChecker) Authorize(_ context.Context, identityTenant, subje
 // TestAuthorizeCrossTenantPlatformTarget 守护 C2：目标租户与身份所属域不同时，
 // identity 仍返回完整事实；平台授权路径可以据此继续，不会被 TENANT_MISMATCH 吞掉。
 func TestAuthorizeCrossTenantPlatformTarget(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "p1", TenantID: "pid"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "p1", TenantID: "pid", Audience: oidc.AdminAudience}}
 	states := &fakeStates{active: map[string]bool{"p1": true}}
 	checker := &fakePolicyChecker{allow: true}
 	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: true, Allowed: true}}
@@ -370,7 +371,7 @@ func TestAuthorizeCrossTenantPlatformTarget(t *testing.T) {
 // 上层 context 已绑定其他租户导致 BindTenant 失败时，即使目标租户也不同，
 // 也不能把 mismatch 当作合法跨租户平台路径并带着未绑定的 context 调平台 checker。
 func TestAuthorizeBindFailureNeverEntersCrossTenantPath(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "p1", TenantID: "pid"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "p1", TenantID: "pid", Audience: oidc.AdminAudience}}
 	states := &fakeStates{active: map[string]bool{"p1": true}}
 	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: true, Allowed: true}}
 	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(7), Policies: &fakePolicyChecker{allow: true}, Platform: platform})
@@ -393,7 +394,7 @@ func TestAuthorizeBindFailureNeverEntersCrossTenantPath(t *testing.T) {
 // TestAuthorizeCrossTenantWithoutGrantDenies 平台 checker 存在但未授予平台权限时，
 // 目标租户不同仍按 TENANT_MISMATCH 拒绝，且不做策略判定。
 func TestAuthorizeCrossTenantWithoutGrantDenies(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	checker := &fakePolicyChecker{allow: true}
 	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: false}}
 	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: &fakeStates{active: map[string]bool{"u1": true}}, Admission: admittedStub(7), Policies: checker, Platform: platform})
@@ -410,7 +411,7 @@ func TestAuthorizeCrossTenantWithoutGrantDenies(t *testing.T) {
 }
 
 func TestAuthorizeUsesSemanticPermissionFields(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	states := &fakeStates{active: map[string]bool{"u1": true}}
 	checker := &fakePolicyChecker{allow: true}
 	client := newAuthorizeClient(t, verifier, states, checker)
@@ -429,7 +430,7 @@ func TestAuthorizeUsesSemanticPermissionFields(t *testing.T) {
 // TestAuthorizeIgnoresPermissionAttrs 证明 attrs 无法覆盖授权主键：
 // 语义坐标只读显式字段，旧 key 一律忽略。
 func TestAuthorizeIgnoresPermissionAttrs(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	states := &fakeStates{active: map[string]bool{"u1": true}}
 	checker := &fakePolicyChecker{allow: true}
 	client := newAuthorizeClient(t, verifier, states, checker)
@@ -452,7 +453,7 @@ func TestAuthorizeIgnoresPermissionAttrs(t *testing.T) {
 // 与 RBAC 拒绝区分为 SCOPE_INSUFFICIENT。
 func TestAuthorizeScopeIsAuthorizationCeiling(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{
-		Subject: "u1", TenantID: "t1", Scope: "openid orders:read",
+		Subject: "u1", TenantID: "t1", Audience: "https://orders.example", Scope: "openid orders:read",
 	}}
 	states := &fakeStates{active: map[string]bool{"u1": true}}
 	checker := &fakePolicyChecker{allow: true}
@@ -483,11 +484,12 @@ func TestAuthorizeScopeIsAuthorizationCeiling(t *testing.T) {
 	}
 }
 
-// TestAuthorizeBuiltinScopeUsesRBACOnly 保留 IAM 管理面语义：只有 OIDC
-// 内建 scope 的 token 由管理面 RBAC 判定，不会被 OAuth 授权面误拒。
+// TestAuthorizeBuiltinScopeUsesRBACOnly 保留 IAM 管理面语义：受众为 iam-admin
+// 的管理面 token 即使只带 OIDC 内建 scope 也由管理面 RBAC 判定，不会被 OAuth
+// 授权面误拒。
 func TestAuthorizeBuiltinScopeUsesRBACOnly(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{
-		Subject: "u1", TenantID: "t1", Scope: "openid profile",
+		Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience, Scope: "openid profile",
 	}}
 	states := &fakeStates{active: map[string]bool{"u1": true}}
 	checker := &fakePolicyChecker{allow: true}
@@ -502,5 +504,83 @@ func TestAuthorizeBuiltinScopeUsesRBACOnly(t *testing.T) {
 	}
 	if !resp.GetAllowed() || checker.calls != 1 {
 		t.Fatalf("management token was rejected by scope gate: %+v calls=%d", resp, checker.calls)
+	}
+}
+
+// TestAuthorizeBusinessBuiltinOnlyScopeDenied 守护 R01：业务资源 token 即使只带
+// OIDC 内建 scope，也必须过 scope 覆盖检查，不能按「没有业务 scope」当成管理面
+// token 直接走 RBAC。默认受众 iam-userinfo 与自定义资源受众都适用。
+func TestAuthorizeBusinessBuiltinOnlyScopeDenied(t *testing.T) {
+	for _, audience := range []string{oidc.UserinfoAudience, "https://orders.example"} {
+		verifier := fakeVerifier{claims: oidc.TokenClaims{
+			Subject: "u1", TenantID: "t1", Audience: audience, Scope: "openid profile",
+		}}
+		checker := &fakePolicyChecker{allow: true}
+		client := newAuthorizeClient(t, verifier, &fakeStates{active: map[string]bool{"u1": true}}, checker)
+
+		req := authorizeReq()
+		req.PermissionResource = "orders:read"
+		req.PermissionAction = "read"
+		resp, err := client.Authorize(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeScopeInsufficient {
+			t.Fatalf("audience %q builtin-only token = %+v, want SCOPE_INSUFFICIENT", audience, resp)
+		}
+		if checker.calls != 0 {
+			t.Fatalf("audience %q scope rejection must short-circuit policy, calls=%d", audience, checker.calls)
+		}
+	}
+}
+
+// TestAuthorizeBusinessNarrowedScopeDenied 守护 R01：请求的业务 scope 在 Narrow
+// 后全部被裁掉、只剩内建 scope 时，业务 token 同样不得跳过覆盖检查。
+func TestAuthorizeBusinessNarrowedScopeDenied(t *testing.T) {
+	narrowed := scopecheck.Narrow("openid orders:read orders:write", func(string) bool { return false })
+	if narrowed != "openid" {
+		t.Fatalf("narrowed scope = %q, want openid", narrowed)
+	}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{
+		Subject: "u1", TenantID: "t1", Audience: "https://orders.example", Scope: narrowed,
+	}}
+	checker := &fakePolicyChecker{allow: true}
+	client := newAuthorizeClient(t, verifier, &fakeStates{active: map[string]bool{"u1": true}}, checker)
+
+	req := authorizeReq()
+	req.PermissionResource = "orders:read"
+	req.PermissionAction = "read"
+	resp, err := client.Authorize(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeScopeInsufficient || checker.calls != 0 {
+		t.Fatalf("narrowed-scope token = %+v calls=%d, want SCOPE_INSUFFICIENT", resp, checker.calls)
+	}
+}
+
+// TestAuthorizeConsoleAdminScopeKeepsWildcard 记录既定契约：console:admin 仍是
+// 唯一通配业务权限码，是否放行仍由 RBAC 决定；管理面受众判定不改变该语义。
+func TestAuthorizeConsoleAdminScopeKeepsWildcard(t *testing.T) {
+	claims := oidc.TokenClaims{
+		Subject: "u1", TenantID: "t1", Audience: "https://orders.example", Scope: "openid console:admin",
+	}
+	req := authorizeReq()
+	req.PermissionResource = "orders:delete"
+	req.PermissionAction = "delete"
+
+	allowClient := newAuthorizeClient(t, fakeVerifier{claims: claims},
+		&fakeStates{active: map[string]bool{"u1": true}}, &fakePolicyChecker{allow: true})
+	resp, err := allowClient.Authorize(context.Background(), req)
+	if err != nil || !resp.GetAllowed() || resp.GetErrorCode() != "" {
+		t.Fatalf("console:admin allow response = %+v / %v", resp, err)
+	}
+
+	denyChecker := &fakePolicyChecker{allow: false}
+	denyClient := newAuthorizeClient(t, fakeVerifier{claims: claims},
+		&fakeStates{active: map[string]bool{"u1": true}}, denyChecker)
+	resp, err = denyClient.Authorize(context.Background(), req)
+	if err != nil || resp.GetAllowed() || resp.GetErrorCode() != "" || denyChecker.calls != 1 {
+		t.Fatalf("console:admin deny response = %+v / %v calls=%d", resp, err, denyChecker.calls)
 	}
 }

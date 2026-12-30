@@ -20,7 +20,7 @@ import (
 func TestSDKAuthorizerAgainstRealServer(t *testing.T) {
 	listener := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
-	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_sdk", TenantID: "t_sdk"}}
+	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u_sdk", TenantID: "t_sdk", Audience: oidc.AdminAudience}}
 	states := &fakeStates{active: map[string]bool{"u_sdk": true}}
 	checker := &fakePolicyChecker{allow: true, roles: []string{"viewer"}}
 	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(9), Policies: checker})
