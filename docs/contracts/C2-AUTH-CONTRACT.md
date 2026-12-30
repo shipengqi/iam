@@ -67,8 +67,7 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
 
 - `POST /api/v1/auth/mfa/verify`：请求体 `{code, mfa_token?}`。
   - 有 `mfa_token`：按事务目的验证；成功且完成后交付凭据（会话或授权事务）。
-  - 无 `mfa_token`：既有 SSO 会话 step-up，成功后**重签会话**并把新证据写入其中；
-    原 `auth_time` 不变。
+  - 无 `mfa_token`：既有 SSO 会话 step-up，成功后**轮换会话**（签发新会话并回收原会话，旧 Cookie 立即失效，不影响同用户其它设备的会话）并把新证据写入其中；原 `auth_time` 不变。
   - 恢复码成功只进入受限恢复，不能升级会话为 MFA。
 - `POST /api/v1/auth/mfa/enroll`：请求体 `{mfa_token?}`。可接受受限事务；
   绑定本身不终结事务、不产生凭据。已有 active TOTP 时只替换 pending，
@@ -80,7 +79,7 @@ C2 交付统一认证上下文、受限 MFA 首登/恢复、以及 SSO 关闭时
   受限事务；无 token 时要求 SSO 会话且同样校验近期真实认证。已有 active TOTP 时，
   会话路径必须同时提交当前 active TOTP 的 `current_code`；缺失或错误返回 400，
   旧认证器与恢复码保持不变。策略校验先于原因子消费；确认后在同一事务内撤销旧 active
-  并重签会话（代际只递增一次）。首次会话绑定没有 active TOTP，不需要 `current_code`。
+  并轮换会话（代际只递增一次；原会话立即失效，其它旧代际会话记录一并清理）。首次会话绑定没有 active TOTP，不需要 `current_code`。
 
  `mfa_token` 是单一字段名：受限绑定、恢复、验证续试共用它，`purpose` 决定允许动作。
 验证码错误时 400 的 `details.mfa_token` 是重签后的新 token，必须替换旧值。

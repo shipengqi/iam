@@ -237,6 +237,7 @@ func TestR02SessionRebindRequiresCurrentFactor(t *testing.T) {
 	t.Run("legal rebind replaces old authenticator and bumps generation", func(t *testing.T) {
 		f := newR02Fixture(t)
 		cookie, oldSecret, _ := f.bindInitialTOTP(t)
+		other := f.createSession(t, time.Now(), 2, authn.MethodPassword)
 		newSecret := f.startRebind(t, cookie)
 		next := time.Now().Add(30 * time.Second)
 		resp := doJSONCookie(t, f.router, http.MethodPost, "/api/v1/auth/mfa/confirm",
@@ -260,6 +261,17 @@ func TestR02SessionRebindRequiresCurrentFactor(t *testing.T) {
 		if err := f.manager.VerifyTOTPOnly(context.Background(), "t_1", "u1",
 			codeAt(t, oldSecret, time.Now().Add(60*time.Second))); !errors.Is(err, mfa.ErrInvalidCode) {
 			t.Fatalf("old TOTP after rebind = %v, want ErrInvalidCode", err)
+		}
+		// R14：原会话显式回收，新会话可用。
+		if _, err := f.sessions.Get(context.Background(), "t_1", cookie); !errors.Is(err, sso.ErrNoSession) {
+			t.Fatalf("previous session must be retired after confirm, got %v", err)
+		}
+		if _, err := f.sessions.Get(context.Background(), "t_1", other.ID); err != nil {
+			// 该 fixture 的权威用户代际未随内存因子存储递增，其它设备会话由代际门禁拒绝而非清理。
+			t.Fatalf("other device session must remain readable in this fixture: %v", err)
+		}
+		if _, err := f.sessions.Get(context.Background(), "t_1", rebound.Value); err != nil {
+			t.Fatalf("rebound session must be usable: %v", err)
 		}
 	})
 }

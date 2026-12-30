@@ -436,9 +436,14 @@ func TestFirstLoginRestrictedEnrollment(t *testing.T) {
 // 否则 authorize 看到的仍然只是密码保证（旧行为只返回 verified:true）。
 func TestStepUpReissuesSessionWithEvidence(t *testing.T) {
 	f := newNeedsMFAFixture(t, false, true)
-	sess, err := f.sessions.Create(domain.WithCredentialVersion(
+	baseCtx := domain.WithCredentialVersion(
 		authn.WithContext(context.Background(),
-			authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1), "t_1", "u1", time.Hour)
+			authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1)
+	sess, err := f.sessions.Create(baseCtx, "t_1", "u1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.sessions.Create(baseCtx, "t_1", "u1", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,6 +469,13 @@ func TestStepUpReissuesSessionWithEvidence(t *testing.T) {
 	// 原认证时间不被补充认证改写（C36）。
 	if !next.AuthTime.Equal(sess.AuthTime) {
 		t.Fatalf("auth_time changed: %v -> %v", sess.AuthTime, next.AuthTime)
+	}
+	// R14：旧会话必须显式回收，且不能波及其它设备的会话。
+	if _, err := f.sessions.Get(context.Background(), "t_1", sess.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("previous session must be retired after step-up, got %v", err)
+	}
+	if _, err := f.sessions.Get(context.Background(), "t_1", other.ID); err != nil {
+		t.Fatalf("step-up must not revoke other devices' sessions: %v", err)
 	}
 }
 

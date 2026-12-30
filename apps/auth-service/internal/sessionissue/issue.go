@@ -358,11 +358,71 @@ func (i *Issuer) Renew(ctx context.Context, ticket Ticket, base *sso.Session, su
 	// 旧口令代表的已是过期代际，留着只是同一次认证的第二个入口。
 	// 清理失败不撤销刚签发的会话：用户不该为一次收尾失败重新登录，
 	// 而旧会话的代际已失效，换不出任何 Token。
-	if err := i.sessions.Delete(ctx, ticket.tenantID, base.ID); err != nil {
-		slog.Warn("sessionissue: retire previous session failed",
-			"tenant", ticket.tenantID, "error", err)
-	}
+	i.retire(ctx, ticket.tenantID, base)
 	return Completion{Session: &issued}, nil
+}
+
+// Rotate 用升级后的认证事实替换既有会话：先签发新会话，再回收旧会话。
+//
+// 它与 Renew 的区别是：step-up/确认认证器是真实补充认证，允许新增方法或
+// 更新代际，因此不做「不提升保证」校验；但仍要求原会话属于同一租户与用户，
+// 且新证据必须自证完整。旧会话按公开句柄（缺失时退回口令）精确回收，
+// 不影响同一用户的其他设备；回收失败只告警，不撤销已交付的新会话——
+// 旧会话代际已由调用方证据替代，且不因收尾失败让用户重新认证（R14）。
+func (i *Issuer) Rotate(ctx context.Context, ticket Ticket, base *sso.Session, subject authn.Context, secure bool) (Issued, error) {
+	if !ticket.admitted {
+		return Issued{}, response.NewAPIError(response.CodeInternal,
+			"sessionissue: ticket was not admitted", nil)
+	}
+	if base == nil || (base.ID == "" && base.Handle == "") || base.TenantID == "" || base.UserID == "" {
+		return Issued{}, response.NewAPIError(response.CodeUnauthorized,
+			"reauthentication required", nil)
+	}
+	if base.TenantID != ticket.tenantID {
+		return Issued{}, response.NewAPIError(response.CodeForbidden,
+			"authentication context belongs to another identity domain", nil)
+	}
+	if subject.TenantID != base.TenantID || subject.UserID != base.UserID {
+		return Issued{}, response.NewAPIError(response.CodeForbidden,
+			"authentication context does not match current session", nil)
+	}
+	issued, err := i.issue(ctx, ticket, subject, secure)
+	if err != nil {
+		return Issued{}, err
+	}
+	i.retire(ctx, ticket.tenantID, base)
+	return issued, nil
+}
+
+// PruneStaleSessions 在凭据代际递增后回收该用户的旧代际会话记录。
+// 这是提交后的最佳努力：新会话已按权威代际签发，旧代际本身换不出凭据；
+// 清理失败只告警，不回滚已完成的认证。
+func (i *Issuer) PruneStaleSessions(ctx context.Context, tenantID, userID string, currentVersion int64) {
+	if i == nil || i.sessions == nil || tenantID == "" || userID == "" || currentVersion <= 0 {
+		return
+	}
+	if _, err := i.sessions.PruneStaleSessions(ctx, tenantID, userID, currentVersion); err != nil {
+		slog.Warn("sessionissue: prune stale sessions failed",
+			"tenant", tenantID, "error", err)
+	}
+}
+
+// retire 精确作废原会话：优先按公开句柄删除，旧会话缺少句柄时退回口令删除。
+// 幂等，失败只告警——调用方已完成新会话签发。
+func (i *Issuer) retire(ctx context.Context, tenantID string, base *sso.Session) {
+	var err error
+	switch {
+	case base == nil:
+		return
+	case base.Handle != "":
+		err = i.sessions.DeleteByHandle(ctx, tenantID, base.Handle)
+	case base.ID != "":
+		err = i.sessions.Delete(ctx, tenantID, base.ID)
+	}
+	if err != nil {
+		slog.Warn("sessionissue: retire previous session failed",
+			"tenant", tenantID, "error", err)
+	}
 }
 
 // Clear 清除会话 Cookie（登出用）。与签发共用同一份属性定义，

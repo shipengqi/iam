@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
@@ -26,7 +27,7 @@ type reissuedSession struct {
 //
 // 它拥有「权威 reload → 当前策略 Decide → 固化验证事实 → 登录审计 → 交付 → 作废事务」
 // 的顺序，也拥有受限事务的准入门槛。step-up 重签走独立的 ReissueSession：
-// 只 Decide → Issue，绝不 MarkVerified/Clear，也不能清掉正在进行的登录事务。
+// 只 Decide → 轮换会话，绝不 MarkVerified/Clear，也不能清掉正在进行的登录事务。
 type mfaComplete struct {
 	factors    MFAVerifier
 	challenges mfachallenge.Store
@@ -187,16 +188,20 @@ func (c *mfaComplete) Retry(ctx context.Context, challenge mfachallenge.Challeng
 
 // ReissueStepUp 是既有会话补充认证的唯一入口：验证成功后仅重签会话。
 // 恢复码不能升级会话，只能进入受限恢复重新绑定。
-func (c *mfaComplete) ReissueStepUp(ctx context.Context, tenantID, userID string,
-	base authn.Context, code string, secure bool) (reissuedSession, error) {
-	if err := c.ValidateOriginal(ctx, base); err != nil {
+func (c *mfaComplete) ReissueStepUp(ctx context.Context, base *sso.Session,
+	code string, secure bool) (reissuedSession, error) {
+	original, err := baseAuthContext(base)
+	if err != nil {
 		return reissuedSession{}, err
 	}
-	method, err := c.factors.VerifyFactor(ctx, tenantID, userID, code)
+	if err := c.ValidateOriginal(ctx, original); err != nil {
+		return reissuedSession{}, err
+	}
+	method, err := c.factors.VerifyFactor(ctx, base.TenantID, base.UserID, code)
 	if err != nil {
 		return reissuedSession{}, mfaError(err)
 	}
-	return c.ReissueSession(ctx, tenantID, userID, base.Verified(method, c.now(), false), false, secure)
+	return c.ReissueSession(ctx, base, original.Verified(method, c.now(), false), false, secure)
 }
 
 // ConfirmSession 确认会话路径的待确认认证器，再用新代际重签会话。
@@ -205,21 +210,32 @@ func (c *mfaComplete) ReissueStepUp(ctx context.Context, tenantID, userID string
 // （currentCode），不能仅凭一个普通 SSO 会话撤销旧认证器与恢复码。
 // 首次绑定没有 active TOTP，不需要 currentCode；受限首登/恢复走
 // ConfirmEnrollment，不经过这里。
-func (c *mfaComplete) ConfirmSession(ctx context.Context, tenantID, userID string,
-	base authn.Context, currentCode, code string, secure bool) (reissuedSession, error) {
-	if err := c.ValidateOriginal(ctx, base); err != nil {
+func (c *mfaComplete) ConfirmSession(ctx context.Context, base *sso.Session,
+	currentCode, code string, secure bool) (reissuedSession, error) {
+	original, err := baseAuthContext(base)
+	if err != nil {
 		return reissuedSession{}, err
 	}
-	if err := c.completion.CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorTOTP); err != nil {
+	if err := c.ValidateOriginal(ctx, original); err != nil {
 		return reissuedSession{}, err
 	}
-	if err := c.verifyCurrentFactorForRebind(ctx, tenantID, userID, currentCode); err != nil {
+	if err := c.completion.CheckFactorAllowed(ctx, base.TenantID, base.UserID, domain.OrgMFAFactorTOTP); err != nil {
 		return reissuedSession{}, err
 	}
-	if err := c.factors.Confirm(ctx, tenantID, userID, code); err != nil {
+	if err := c.verifyCurrentFactorForRebind(ctx, base.TenantID, base.UserID, currentCode); err != nil {
+		return reissuedSession{}, err
+	}
+	if err := c.factors.Confirm(ctx, base.TenantID, base.UserID, code); err != nil {
 		return reissuedSession{}, mfaError(err)
 	}
-	return c.ReissueSession(ctx, tenantID, userID, base.Verified(authn.MethodTOTP, c.now(), false), true, secure)
+	return c.ReissueSession(ctx, base, original.Verified(authn.MethodTOTP, c.now(), false), true, secure)
+}
+
+func baseAuthContext(base *sso.Session) (authn.Context, error) {
+	if base == nil || (base.ID == "" && base.Handle == "") || base.TenantID == "" || base.UserID == "" {
+		return authn.Context{}, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
+	}
+	return base.AuthContext(), nil
 }
 
 // verifyCurrentFactorForRebind 在替换已有 active TOTP 之前校验当前因子。
@@ -243,11 +259,20 @@ func (c *mfaComplete) verifyCurrentFactorForRebind(ctx context.Context, tenantID
 	return nil
 }
 
-// ReissueSession 用新的认证事实重签既有会话。
-// 它只做 Decide → Issue：不做 MarkVerified/Clear，也不触碰登录事务。
-// transition 只由 ConfirmSession 传入，表示已确认认证器带来的显式代际转换。
-func (c *mfaComplete) ReissueSession(ctx context.Context, tenantID, userID string,
+// ReissueSession 用新的认证事实轮换既有会话：签发新会话后回收原会话，
+// 避免旧 Cookie 继续有效或占用并发会话配额（R14）。
+// 它只做 Decide → Issue/Rotate：不做 MarkVerified/Clear，也不触碰登录事务。
+// transition 只由 ConfirmSession 传入，表示已确认认证器带来的显式代际转换；
+// 代际递增后顺带清理该用户其它旧代际记录（这些会话本就已被代际门禁拒绝）。
+func (c *mfaComplete) ReissueSession(ctx context.Context, base *sso.Session,
 	upgraded authn.Context, transition, secure bool) (reissuedSession, error) {
+	if _, err := baseAuthContext(base); err != nil {
+		return reissuedSession{}, err
+	}
+	if upgraded.TenantID != base.TenantID || upgraded.UserID != base.UserID {
+		return reissuedSession{}, response.NewAPIError(response.CodeForbidden,
+			"authentication context does not match current session", nil)
+	}
 	var completed authcompletion.Result
 	var err error
 	if transition {
@@ -259,13 +284,16 @@ func (c *mfaComplete) ReissueSession(ctx context.Context, tenantID, userID strin
 		return reissuedSession{}, err
 	}
 	upgraded = completed.Context
-	ticket, err := c.issuer.Admit(ctx, tenantID)
+	ticket, err := c.issuer.Admit(ctx, base.TenantID)
 	if err != nil {
 		return reissuedSession{}, err
 	}
-	issued, err := c.issuer.Issue(ctx, ticket, upgraded, secure)
+	issued, err := c.issuer.Rotate(ctx, ticket, base, upgraded, secure)
 	if err != nil {
 		return reissuedSession{}, err
+	}
+	if transition {
+		c.issuer.PruneStaleSessions(ctx, base.TenantID, base.UserID, upgraded.CredentialVersion)
 	}
 	return reissuedSession{Issued: issued, Assurance: completed.Decision.Assurance}, nil
 }

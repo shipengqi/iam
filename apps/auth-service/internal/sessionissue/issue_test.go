@@ -19,8 +19,9 @@ import (
 // countingStore 记录 Create 调用，并可注入失败。
 type countingStore struct {
 	*sso.MemoryStore
-	creates int
-	err     error
+	creates   int
+	err       error
+	retireErr error
 }
 
 func (s *countingStore) Create(ctx context.Context, tenantID, userID string, ttl time.Duration) (*sso.Session, error) {
@@ -29,6 +30,13 @@ func (s *countingStore) Create(ctx context.Context, tenantID, userID string, ttl
 	}
 	s.creates++
 	return s.MemoryStore.Create(ctx, tenantID, userID, ttl)
+}
+
+func (s *countingStore) DeleteByHandle(ctx context.Context, tenantID, handle string) error {
+	if s.retireErr != nil {
+		return s.retireErr
+	}
+	return s.MemoryStore.DeleteByHandle(ctx, tenantID, handle)
 }
 
 func newIssuer(t *testing.T, cfg domain.TenantConfig) (*sessionissue.Issuer, *countingStore, *tenantadmission.StubAdmission) {
@@ -398,4 +406,89 @@ func mustAdmit(t *testing.T, issuer *sessionissue.Issuer) sessionissue.Ticket {
 		t.Fatalf("Admit: %v", err)
 	}
 	return ticket
+}
+
+// TestRotateRetiresPreviousSession 守护 R14：step-up/确认重签必须轮换口令并回收
+// 原会话记录，且只回收当前会话，不影响其他设备的会话。
+func TestRotateRetiresPreviousSession(t *testing.T) {
+	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
+	ctx := context.Background()
+	ticket := mustAdmit(t, issuer)
+	base, err := issuer.Issue(ctx, ticket, testSubject("t_1", "u1"), true)
+	if err != nil {
+		t.Fatalf("Issue base: %v", err)
+	}
+	other, err := issuer.Issue(ctx, ticket, testSubject("t_1", "u1"), true)
+	if err != nil {
+		t.Fatalf("Issue other: %v", err)
+	}
+	upgraded := base.Session.AuthContext().Verified(authn.MethodTOTP, time.Now().UTC(), false)
+	rotated, err := issuer.Rotate(ctx, ticket, base.Session, upgraded, true)
+	if err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if rotated.Session.ID == base.Session.ID {
+		t.Fatal("rotate must issue a new session token")
+	}
+	if !rotated.Session.AuthContext().Has(authn.MethodTOTP) {
+		t.Fatalf("upgraded evidence lost: %+v", rotated.Session.Methods)
+	}
+	if _, err := store.Get(ctx, "t_1", base.Session.ID); !errors.Is(err, sso.ErrNoSession) {
+		t.Fatalf("previous session must be retired, got %v", err)
+	}
+	if _, err := store.Get(ctx, "t_1", rotated.Session.ID); err != nil {
+		t.Fatalf("rotated session must be usable: %v", err)
+	}
+	if _, err := store.Get(ctx, "t_1", other.Session.ID); err != nil {
+		t.Fatalf("other device session must remain usable: %v", err)
+	}
+}
+
+func TestRotateRejectsMismatchedSession(t *testing.T) {
+	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
+	ctx := context.Background()
+	ticket := mustAdmit(t, issuer)
+	authTime := time.Now().UTC()
+	cases := []struct {
+		name    string
+		base    *sso.Session
+		subject authn.Context
+		want    string
+	}{
+		{"missing session", nil, authn.NewContext("t_1", "u1", 1, authTime, authn.MethodTOTP), response.CodeUnauthorized},
+		{"identity-less session", &sso.Session{TenantID: "t_1", UserID: "u1"}, authn.NewContext("t_1", "u1", 1, authTime, authn.MethodTOTP), response.CodeUnauthorized},
+		{"other identity domain", &sso.Session{ID: "x", TenantID: "t_2", UserID: "u1"}, authn.NewContext("t_2", "u1", 1, authTime, authn.MethodTOTP), response.CodeForbidden},
+		{"subject mismatch", &sso.Session{ID: "x", TenantID: "t_1", UserID: "u1"}, authn.NewContext("t_1", "u2", 1, authTime, authn.MethodTOTP), response.CodeForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := issuer.Rotate(ctx, ticket, tc.base, tc.subject, true); apiCode(t, err) != tc.want {
+				t.Fatalf("code = %v, want %s", err, tc.want)
+			}
+			if store.creates != 0 {
+				t.Fatalf("creates = %d, want 0", store.creates)
+			}
+		})
+	}
+}
+
+// TestRotateKeepsNewSessionWhenRetireFails 守护清理失败语义：新会话已签发，
+// 旧会话回收失败只告警，不能把一次成功的补充认证变成错误响应。
+func TestRotateKeepsNewSessionWhenRetireFails(t *testing.T) {
+	issuer, store, _ := newIssuer(t, domain.DefaultTenantConfig())
+	ctx := context.Background()
+	ticket := mustAdmit(t, issuer)
+	base, err := issuer.Issue(ctx, ticket, testSubject("t_1", "u1"), true)
+	if err != nil {
+		t.Fatalf("Issue base: %v", err)
+	}
+	store.retireErr = errors.New("redis down")
+	upgraded := base.Session.AuthContext().Verified(authn.MethodTOTP, time.Now().UTC(), false)
+	rotated, err := issuer.Rotate(ctx, ticket, base.Session, upgraded, true)
+	if err != nil {
+		t.Fatalf("rotate must not fail when cleanup fails: %v", err)
+	}
+	if _, err := store.Get(ctx, "t_1", rotated.Session.ID); err != nil {
+		t.Fatalf("rotated session must remain usable: %v", err)
+	}
 }

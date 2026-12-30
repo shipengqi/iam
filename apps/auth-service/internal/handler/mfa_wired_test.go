@@ -124,9 +124,11 @@ func TestMfaEnrollAndVerifyWithSession(t *testing.T) {
 	if !okEnv.Success || okEnv.Data["verified"] != true {
 		t.Fatalf("expected verified=true, body=%s", w.Body.String())
 	}
+	// step-up 轮换会话：后续请求必须使用新下发的 Cookie。
+	steppedUp := iamSSOCookie(t, w)
 
 	// 4) 错误码必须被拒绝。
-	w = doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"000000"}`, "t_1", upgraded.Value)
+	w = doJSONCookie(t, router, "POST", "/api/v1/auth/mfa/verify", `{"code":"000000"}`, "t_1", steppedUp.Value)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("wrong code status=%d body=%s", w.Code, w.Body.String())
 	}

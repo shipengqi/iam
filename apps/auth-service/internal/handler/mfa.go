@@ -118,8 +118,7 @@ func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code 
 		return
 	}
 	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
-	reissued, err := r.completionModule.ReissueStepUp(ctx,
-		subject.TenantID, subject.UserID, sess.AuthContext(), code, r.surface.CookieSecure(req))
+	reissued, err := r.completionModule.ReissueStepUp(ctx, sess, code, r.surface.CookieSecure(req))
 	if r.failComplete(w, err) {
 		return
 	}
@@ -388,8 +387,8 @@ func (r *Router) confirmMfa(c *gin.Context) {
 		return
 	}
 	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
-	reissued, err := r.completionModule.ConfirmSession(ctx, subject.TenantID, subject.UserID,
-		sess.AuthContext(), strings.TrimSpace(in.CurrentCode), code, r.surface.CookieSecure(req))
+	reissued, err := r.completionModule.ConfirmSession(ctx, sess,
+		strings.TrimSpace(in.CurrentCode), code, r.surface.CookieSecure(req))
 	if r.failComplete(w, err) {
 		return
 	}
