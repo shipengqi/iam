@@ -1,5 +1,4 @@
 /** Complete authentication before mounting any management page. */
-import type { PageLinkErrorCode, PageLinkResult } from "./page-links.ts";
 
 export type ConsoleLoginReason = "user" | "session-expired";
 
@@ -10,26 +9,14 @@ export interface ConsoleSessionPort {
   completeLogin(): Promise<unknown>;
   /** 校验本地凭据是否仍可用；明确失效时由实现清本地会话。 */
   validateSession(): Promise<boolean>;
-  login(reason?: ConsoleLoginReason): Promise<PageLinkResult>;
-}
-
-/** 托管登录页地址不可用时携带 code 上升，让 App 在渲染期翻译并展示。 */
-export class LoginRedirectError extends Error {
-  readonly code: PageLinkErrorCode;
-
-  constructor(code: PageLinkErrorCode) {
-    super(code);
-    this.code = code;
-    this.name = "LoginRedirectError";
-  }
+  login(reason?: ConsoleLoginReason): Promise<void>;
 }
 
 async function redirectToLogin(
   session: ConsoleSessionPort,
   reason: ConsoleLoginReason = "user",
 ): Promise<boolean> {
-  const result = await session.login(reason);
-  if (!result.ok) throw new LoginRedirectError(result.code);
+  await session.login(reason);
   return false;
 }
 

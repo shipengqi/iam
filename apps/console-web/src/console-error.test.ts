@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IAMError } from "@iam/sdk-js";
-import { describeConsoleError, toConsoleError } from "./console-error.ts";
+import { authenticationErrorKey, describeConsoleError, toConsoleError } from "./console-error.ts";
+import { hostedPageURL, authorizationCallbackFailure } from "@iam/sdk-js";
 
 test("IAMError keeps code, message and details", () => {
   const details = { field: "status" };
@@ -50,4 +51,23 @@ test("organization depth limit shows an actionable message with the server limit
     describeConsoleError(withoutDetails),
     "组织层级已达上限，请选择层级更浅的上级组织后重试。",
   );
+});
+
+test("hosted-page errors reach the UI as SDK details, without intermediate error types", () => {
+  let failure: unknown;
+  try { hostedPageURL({ loginBase: "https://pages.example.com", tenantID: "t1" }, "/login"); }
+  catch (error) { failure = error; }
+  assert.ok(failure instanceof IAMError);
+  assert.equal(authenticationErrorKey(failure), "error.loginBasePlaceholder");
+});
+
+test("callback descriptions never become authentication UI messages", () => {
+  for (const [error, key] of [
+    ["access_denied", "error.authorizationDenied"],
+    ["server_error", "error.authorizationUnavailable"],
+    ["custom_upstream_failure", "error.authorizationFailed"],
+  ]) {
+    const failure = authorizationCallbackFailure({ kind: "error", error, description: "private upstream detail" });
+    assert.equal(authenticationErrorKey(failure), key);
+  }
 });

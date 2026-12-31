@@ -36,10 +36,10 @@ export type { TokenSet } from "./oauth.ts";
 // 托管登录页握手契约：应用接进来的唯一入口，不再各抄一份参数拼装。
 export {
   HOSTED_LOGIN_KEYS, HOSTED_LOGIN_PATH, OPTIONAL_HOSTED_LOGIN_KEY,
-  hostedLoginURL, validateLoginBase,
+  hostedLoginURL, hostedPageURL, validateLoginBase,
 } from "./hosted-login.ts";
 export type {
-  HostedLoginConfig, HostedLoginErrorCode, HostedLoginPKCE, LoginBaseErrorCode,
+  HostedLoginConfig, HostedLoginErrorCode, HostedLoginPKCE, HostedPageConfig, HostedPageErrorCode, LoginBaseErrorCode,
 } from "./hosted-login.ts";
 
 // 授权回调终态：成功 / 失败 / 非回调三态的唯一判定，失败也必须是终态。

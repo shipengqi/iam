@@ -176,6 +176,8 @@ internal/
 
 `console-web` 是平台注册的 OIDC 客户端，登录跳转到托管页面。品牌配置的每次改动对管理台和所有产品同时生效，无重复实现。
 
+控制台的登录、回调和 RP-Initiated Logout 复用 `@iam/sdk-js`，通用托管页面链接同样由 SDK 校验与拼装，只携带租户和可选的一次性 token。控制台只适配部署配置、标签页存储与导航；登录校验和管理请求共用一个 `IAMClient` 与 `TokenSession`，刷新单飞、同次请求 ID 与 401 重试在 SDK 内统一。会话过期跳转共用一次握手，网络/服务故障与刷新冲突保留凭据供重试；认证错误保留 SDK 的 `IAMError`，在渲染期按 code/details 映射安全文案。
+
 控制台的数据生命周期按两种接口划分：`console-read` 统一管理全局快照、服务端分页列表和选中对象的子资源读取；订阅决定生命周期，查询或对象变化取消旧结果，写意图按声明的集合自动刷新所有命中的读取。加载租约归属于该控制台实例，并从读取快照供页面消费；角色治理、用户成员关系、组织搜索和 Webhook 投递记录共用这套机制。
 
 控制台写模块按意图声明请求、失效集合和待处理目标，直接使用 HTTP 传输；在途计数归属于控制台实例，按意图与目标订阅，重叠请求全部结束后才解除待处理状态。
@@ -451,7 +453,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 
 | 包 | 能力 |
 |---|---|
-| `@iam/sdk-js` | OIDC PKCE、Token 存储/刷新、`prompt=none` 静默登录、租户发现 |
+| `@iam/sdk-js` | OIDC PKCE、托管登录（含会话过期标记）与回调完成、通用托管页面链接、RP-Initiated Logout URL、Token 存储/刷新、`prompt=none` 静默登录、租户发现 |
 | `@iam/sdk-react` | `<IamProvider>`、`useAuth()`、路由守卫；`AuthTransaction` 提交事务深模块（`submit(intent)` 结果态：`success` / `mfa-required` / `captcha-required` / `failed` / `ignored`（在途重入丢弃）；状态是不可变快照，经 `subscribe` 同步通知，React 用 `useSyncExternalStore` 订阅；协议见 [C2 契约](contracts/C2-AUTH-CONTRACT.md)） |
 | `@iam/ui` | 自研品牌视图（`BrandingView` / `LoginFormView` / `Card`）与主题变量，托管页与管理台预览共用 |
 | `iam-sdk-go` | 集中鉴权 gRPC/HTTP 客户端、标准 net/http 资源端中间件、tenant/org context |
@@ -536,7 +538,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 配置字段加密（OIDC 签名私钥、IdP 与 Webhook 凭据） | 已实现，外部部署待验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §1、§6.3 |
 | 邮件/短信通道 | 已实现，真实收件/DNS/退信/配额待验收 | [邮件验收清单](runbooks/email-delivery-acceptance.md)、[TODO P1-B](TODO.md) |
 | 浏览器认证导航通用错误页（授权/联邦/SAML/登出） | 已实现，外部验收待 | §4.2；公共 HTTP 层及 pages-web 错误态回归 |
-| 托管页与管理台前端 | 已实现，外部验收待 | §4.2～§4.3、§11；认证事务的租户连续性、MFA 重签和页面切换在途保护通过 SDK 与 React 本地回归；控制台统一读取、写入与单对象草稿的本地回归覆盖取消、集合失效、对象切换、写响应应用及写入状态隔离；真实依赖全链路见 [TODO P1-B](TODO.md) |
+| 托管页与管理台前端 | 已实现，外部验收待 | §4.2～§4.3、§11；认证事务的租户连续性、MFA 重签和页面切换在途保护通过 SDK 与 React 本地回归；控制台统一读取、写入与单对象草稿的本地回归覆盖取消、集合失效、对象切换、写响应应用及写入状态隔离；控制台 OIDC 与页面链接复用 SDK，共享刷新与凭据故障、过期跳转和回调终态通过本地回归；真实依赖全链路见 [TODO P1-B](TODO.md) |
 | DPoP、device_code、token_exchange 等协议补齐 | 部分实现 / 未实现 | [TODO P1-A](TODO.md) |
 | Helm/K8s、gRPC mTLS、MySQL 业务 profile、多副本 HA | 未验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §4、[TODO P1-B](TODO.md) |
 

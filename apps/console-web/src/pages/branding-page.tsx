@@ -3,7 +3,9 @@ import { t } from "../i18n/index.ts";
 import { useMemo, useState } from "react";
 import { DEFAULT_LOCALE, LOCALE_LABELS, LOCALES, sharedMessage, type Locale, type ResolvedTheme } from "@iam/ui";
 import { BrandingView } from "@iam/ui/branding-view";
-import { LOGIN_PAGE_ERROR_KEYS, resolveLoginPage } from "../login-page-url.ts";
+import { hostedPageURL } from "@iam/sdk-js";
+import { oidcConfig } from "../oidc.ts";
+import { authenticationErrorKey } from "../console-error.ts";
 import { ConfirmDialog, LoadingRows, PageHead, Panel, PendingButton, RefreshHint } from "../components";
 import { useConsole } from "../store";
 import { createBrandingEditor, DESC_MAX, HEADLINE_MAX } from "../branding-editor.ts";
@@ -45,12 +47,20 @@ export function BrandingPage() {
     update({ login: brandEditor.setCopy(draft, tag, patch).login });
   };
   // 部署期配置在挂载前已加载完成，一次解析即可；与 OIDC 登录共用 loginBase。
-  const loginPage = useMemo(() => resolveLoginPage(), []);
+  const loginPage = useMemo(() => {
+    const config = oidcConfig();
+    try {
+      const url = hostedPageURL({ loginBase: config.loginBase, tenantID: config.tenant }, "/login");
+      return { url, host: new URL(url).host, error: null };
+    } catch (error) {
+      return { url: "", host: "", error: authenticationErrorKey(error) };
+    }
+  }, []);
   const openDisabledReason = !draft?.publishedAt
     ? t("branding.notPublishedHint")
     : dirty
       ? t("branding.openBlockedByDraft")
-      : loginPage.ok ? "" : t(LOGIN_PAGE_ERROR_KEYS[loginPage.code]);
+      : loginPage.error ? t(loginPage.error) : "";
 
   return (
     <>
@@ -161,13 +171,13 @@ export function BrandingPage() {
               <button type="button" className={previewDevice === "desktop" ? "active" : ""} onClick={() => setPreviewDevice("desktop")}>{t("branding.previewDesktop")}</button>
               <button type="button" className={previewDevice === "mobile" ? "active" : ""} onClick={() => setPreviewDevice("mobile")}>{t("branding.previewMobile")}</button>
             </div>
-            {loginPage.ok && !openDisabledReason && !saving && !publishing ? (
+            {loginPage.url && !openDisabledReason && !saving && !publishing ? (
               <a
                 className="btn"
-                href={loginPage.target.url}
+                href={loginPage.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                title={`打开 ${loginPage.target.host} 上当前租户的已发布登录页`}
+                title={`打开 ${loginPage.host} 上当前租户的已发布登录页`}
               >{t("branding.openLoginPage")}</a>
             ) : (
               <button

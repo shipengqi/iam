@@ -138,8 +138,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const connect = useCallback(async () => {
     // 登录完全委托 pages-web：连接配置来自部署配置，页面不保存任何连接信息。
     try {
-      const result = await oidcLogin();
-      if (!result.ok) notify(t("error.loginRedirectFailed"), "error");
+      await oidcLogin();
     } catch (err) {
       notify(`登录跳转失败：${errorMessage(err)}`, "error");
     }

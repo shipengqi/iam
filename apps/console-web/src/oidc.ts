@@ -1,4 +1,3 @@
-import { t } from "./i18n/index.ts";
 // console-web 的 OIDC 会话层（P2-7）：console 是标准 OIDC RP，
 // 登录 UI 完全由 pages-web 托管。链路：
 //   console.login() → pages-web/login?{client_id,redirect_uri,PKCE…}
@@ -10,13 +9,11 @@ import { t } from "./i18n/index.ts";
 // 身份只来自 auth-service 签发的 token，console 从不接受 URL 里的 user_id。
 
 import {
-  IAMClient, IAMError, TokenSession, createPKCESession, hostedLoginURL, pkceKeys, readIAMError,
-  authorizationCallbackFailure, readAuthorizationCallback,
+  IAMClient, IAMError, TokenSession, isCredentialFailure, mergeTokenSet, pkceKeys, readIAMError,
+  readAuthorizationCallback,
   type PKCEStorage, type TokenSet, type TokenSnapshot, type TokenStore,
 } from "@iam/sdk-js";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
-import { resetTokenSession } from "./api.ts";
-import type { PageLinkErrorCode, PageLinkResult } from "./page-links.ts";
 
 const ACCESS_KEY = "iam_console_access_token";
 const REFRESH_KEY = "iam_console_refresh_token";
@@ -60,8 +57,6 @@ function consolePKCEStorage(): PKCEStorage {
     remove: (key) => sessionStorage.removeItem(key),
   };
 }
-
-const pkce = createPKCESession(KEYS, consolePKCEStorage());
 
 export interface OIDCConfig {
   /** 托管登录页根地址（pages-web），默认 http://localhost:5173。 */
@@ -116,58 +111,61 @@ function restoreReturnTo(): void {
   } catch { /* 存储不可用时保持当前页 */ }
 }
 
-function sdk(cfg: OIDCConfig): IAMClient {
-  return new IAMClient({
-    baseURL: cfg.authBase,
-    issuer: cfg.authBase || window.location.origin,
-    tenantID: cfg.tenant,
-    clientID: cfg.clientID,
-    resource: "iam-admin",
-    redirectURI: cfg.redirectURI,
-  });
+let auth: { config: OIDCConfig; client: IAMClient; session: TokenSession } | null = null;
+let expiredLogin: Promise<void> | null = null;
+
+/** Retire the shared session before installing new credentials or logging out. */
+export function resetTokenSession(): void {
+  auth?.session.invalidate();
+  auth = null;
+  expiredLogin = null;
 }
 
-/** SDK 握手校验失败 → console 既有 PageLinkResult code（UI 文案映射保持不变）。 */
-function hostedLoginFailure(error: unknown): PageLinkResult {
-  const view = readIAMError(error, "VALIDATION_ERROR", "login redirect failed");
-  const detail = (view.details as { code?: unknown } | undefined)?.code;
-  const known: PageLinkErrorCode[] = [
-    "base_missing", "base_invalid", "scheme", "credentials", "placeholder", "tenant_missing",
-  ];
-  const code = known.find((candidate) => candidate === detail) ?? "base_invalid";
-  return { ok: false, code };
-}
-
-/**
- * 发起登录：共享 PKCE 模块生成并落盘，只把 challenge 交给托管登录页。
- * 握手 URL 由 SDK 的 hostedLoginURL 生成；api_base / issuer / verifier 不进入 URL，
- * 托管页从自己的部署配置解析认证地址。失败时返回 code，不跳转。
- */
-export async function login(
-  reason: LoginReason = "user",
-  config: OIDCConfig = oidcConfig(),
-): Promise<PageLinkResult> {
-  rememberReturnTo();
-  const { state, nonce, challenge } = await pkce.begin();
-  let url: string;
-  try {
-    url = hostedLoginURL({
-      loginBase: config.loginBase,
+function consoleAuth(config: OIDCConfig) {
+  if (!auth || (Object.keys(config) as (keyof OIDCConfig)[]).some(key => auth!.config[key] !== config[key])) {
+    resetTokenSession();
+    const client = new IAMClient({
+      baseURL: config.authBase,
+      issuer: config.authBase || window.location.origin,
       tenantID: config.tenant,
       clientID: config.clientID,
       redirectURI: config.redirectURI,
+      loginBase: config.loginBase,
       resource: "iam-admin",
-    }, {
-      state,
-      nonce,
-      challenge,
-      sessionExpired: reason === "session-expired",
+      pkceOwner: PKCE_OWNER,
+      pkceStorage: consolePKCEStorage(),
     });
-  } catch (error) {
-    return hostedLoginFailure(error);
+    const session = new TokenSession(client, tokenStore(), {
+      onExpired: () => {
+        void login("session-expired", config).catch(() => { console.error("login redirect failed"); });
+      },
+    });
+    auth = { config: { ...config }, client, session };
   }
-  window.location.assign(url);
-  return { ok: true, url, host: new URL(url).host };
+  return auth;
+}
+
+/** Login checks and management reads share this exact refresh session. */
+export function tokenSession(config: OIDCConfig = oidcConfig()): TokenSession {
+  return consoleAuth(config).session;
+}
+
+/** The SDK owns the handshake; the console owns navigation and the return page. */
+export function login(reason: LoginReason = "user", config: OIDCConfig = oidcConfig()): Promise<void> {
+  const { client } = consoleAuth(config);
+  const redirect = async () => {
+    rememberReturnTo();
+    const url = await client.hostedLoginURL({ sessionExpired: reason === "session-expired" });
+    window.location.assign(url);
+  };
+  if (reason === "user") {
+    expiredLogin = null;
+    return redirect();
+  }
+  // The expiry callback and initial session check can request the same redirect.
+  // Keep the successful promise until callback/logout, preserving its PKCE slot.
+  expiredLogin ??= redirect().catch(error => { expiredLogin = null; throw error; });
+  return expiredLogin;
 }
 
 /** 是否处于授权回调：成功与失败都是终态，两者都不能退回重新登录。 */
@@ -175,62 +173,14 @@ export function isCallback(): boolean {
   return readAuthorizationCallback(window.location.search).kind !== "none";
 }
 
-/**
- * 回调失败时的用户文案：只按 OAuth 标准错误标识分类，服务端描述不进界面
- * （可能含上游细节），机器信息保留在错误的 code / details 里。
- */
-const CALLBACK_ERROR_KEYS: Record<string, string> = {
-  access_denied: "error.authorizationDenied",
-  login_required: "error.authorizationDenied",
-  consent_required: "error.authorizationDenied",
-  server_error: "error.authorizationUnavailable",
-  temporarily_unavailable: "error.authorizationUnavailable",
-};
-
-/**
- * 完成回调：校验 state 防 CSRF → 用本域 verifier 换 token → 存入 sessionStorage。
- * `?error=` 是授权服务的终态答复（用户拒绝、上游不可用等）：先清 URL 与一次性
- * PKCE 槽位，再把错误抛给界面。若把它当成「没有回调」，App 会立刻再发一次登录，
- * 带着同样的失败结果回到这里，形成无限跳转。
- */
+/** Complete the SDK callback before storing credentials and restoring the page. */
 export async function completeLogin(config: OIDCConfig = oidcConfig()): Promise<TokenSet> {
   resetTokenSession();
-  const outcome = readAuthorizationCallback(window.location.search);
-  if (outcome.kind === "error") {
-    const failure = authorizationCallbackFailure(outcome);
-    pkce.clear();
-    clearCallbackURL();
-    throw new IAMError(
-      t(CALLBACK_ERROR_KEYS[outcome.error] ?? "error.authorizationFailed"),
-      failure.code, failure.details,
-    );
-  }
-  if (outcome.kind !== "code") {
-    clearCallbackURL();
-    throw new Error(t("error.stateMismatch"));
-  }
-  // state 校验 + verifier/nonce 取回与清理由 PKCE 模块收口：一次性，绝不重放。
-  const consumed = pkce.take(outcome.state);
-  if (!consumed) {
-    clearCallbackURL();
-    throw new Error(t("error.stateMismatch"));
-  }
+  const pending = consoleAuth(config).client.completeHostedLogin(window.location.search);
   clearCallbackURL();
-
-  const tokens = await sdk(config).exchangeCode({
-    code: outcome.code, codeVerifier: consumed.verifier, nonce: consumed.nonce,
-  });
-  // 与刷新链路共用同一写入逻辑（轮换写回的一致性收在一处）。
-  if (!tokens.refresh_token) {
-    throw new Error(t("error.missingRefreshToken"));
-  }
-  tokenStore().write({
-    accessToken: tokens.access_token,
-    refreshToken: tokens.refresh_token,
-    idToken: tokens.id_token,
-    expiresAt: Date.now() + tokens.expires_in * 1000,
-  });
-  // 回调成功后才恢复所在页：失败路径保留目标，用户重新登录仍回原处。
+  const tokens = await pending;
+  if (!tokens.refresh_token) throw new IAMError("Missing refresh token", "TOKEN_EXCHANGE_FAILED");
+  tokenStore().write(mergeTokenSet(null, tokens, Date.now()));
   restoreReturnTo();
   return tokens;
 }
@@ -285,100 +235,51 @@ export function isAuthenticated(): boolean {
   return accessToken().length > 0;
 }
 
-/**
- * 校验本地 access token 是否仍被认证服务接受。
- * 只有明确的 401/403 才判定会话失效并清本地；网络故障或 5xx 不冒充用户已退出。
- */
+/** Only a definite credential rejection clears a local session. */
 export async function validateSession(config: OIDCConfig = oidcConfig()): Promise<boolean> {
-  const snapshot = tokenStore().read();
-  let token = accessToken();
-  if (!token) return false;
-  const base = config.authBase || window.location.origin;
-  const check = async (bearer: string): Promise<Response | null> => {
-    try {
-      const response = await fetch(`${base}/oauth2/userinfo`, {
-        headers: {
-          Authorization: `Bearer ${bearer}`,
-          "X-Tenant-ID": config.tenant,
-        },
-        credentials: "include",
-      });
-      // 必须读完响应体：未消费的 body 会让 Chromium 保持该请求未完成。
-      if (response.body) {
-        try {
-          await response.arrayBuffer();
-        } catch {
-          // 忽略：状态码仍是唯一的会话判定依据。
-        }
-      }
-      return response;
-    } catch {
-      return null;
-    }
-  };
-
-  let response = await check(token);
-  if (response === null) return true;
-  // access_token 已过期但本地持有 refresh_token 时，先通过 TokenSession 轮换一次，
-  // 避免 15 分钟后刷新页面销毁仍然有效的 7 天会话。
-  if (response.status === 401 && snapshot?.refreshToken) {
-    try {
-      const session = new TokenSession(sdk(config), tokenStore());
-      const refreshed = await session.refresh();
-      token = refreshed.accessToken;
-      response = await check(token);
-      if (response === null) return true;
-    } catch (err) {
-      if (err instanceof IAMError && (err.code === "STATE_UNAVAILABLE" || err.code === "NETWORK_ERROR")) {
-        return true;
-      }
-      clearLocalSession();
-      return false;
-    }
-  }
-  if (response.status === 401 || response.status === 403) {
-    clearLocalSession();
+  if (!isAuthenticated()) return false;
+  try {
+    const response = await tokenSession(config).requestRaw(
+      `${config.authBase || window.location.origin}/oauth2/userinfo`, undefined,
+      { "X-Tenant-ID": config.tenant }, "include",
+    );
+    if (response.body) await response.arrayBuffer();
+    return true;
+  } catch (error) {
+    const failure = readIAMError(error, "REQUEST_FAILED", "");
+    if (!isCredentialFailure(failure) && failure.status !== 401 && failure.status !== 403) return true;
+    // Refresh expiry already cleared the store and may have started the handshake.
+    if (isAuthenticated()) clearLocalSession();
     return false;
   }
-  return true;
 }
 
-/**
- * 退出：先请认证服务撤销凭据并清 SSO Cookie，再回到 console 根路径。
- * end_session 的 hint 可能已过期（例如密钥轮换前的旧会话）；无论服务端是否接受，
- * 本地会话都必须清掉，用户必须落到登录页，而不是停在原始错误响应上。
- */
+/** The SDK owns RP-Initiated Logout; local logout succeeds even if IAM is unavailable. */
 export async function logout(config: OIDCConfig = oidcConfig()): Promise<void> {
   resetTokenSession();
+  const { client } = consoleAuth(config);
   let idToken = "";
-  try { idToken = tokenStorage().getItem(IDTOKEN_KEY) || ""; } catch { /* 存储不可用时仍完成本地退出 */ }
+  try { idToken = tokenStorage().getItem(IDTOKEN_KEY) || ""; } catch { /* storage unavailable */ }
   clearLocalSession();
   const target = config.redirectURI || `${window.location.origin}/`;
-  const query = new URLSearchParams({
-    client_id: config.clientID,
-    post_logout_redirect_uri: target,
-  });
-  if (idToken) query.set("id_token_hint", idToken);
-  const base = config.authBase || window.location.origin;
-  const endpoint = !idToken && config.tenant
-    ? `${base}/t/${encodeURIComponent(config.tenant)}/oauth2/end_session`
-    : `${base}/oauth2/end_session`;
   try {
-    await fetch(`${endpoint}?${query.toString()}`, {
-      credentials: "include",
-      redirect: "manual",
+    await fetch(client.endSessionURL({ idTokenHint: idToken, postLogoutRedirectURI: target }), {
+      credentials: "include", redirect: "manual",
     });
-  } catch { /* 认证服务不可用时仍按本地退出处理，不让用户停在错误页 */ }
+  } catch { /* local logout still completes */ }
   window.location.assign(target);
 }
 
 /** 仅清本地会话（测试/内部使用）。 */
 export function clearLocalSession(): void {
+  auth?.session.invalidate();
   for (const key of TOKEN_KEYS) {
     try { tokenStorage().removeItem(key); } catch { /* 忽略 */ }
   }
   purgeLegacyLocalTokens();
-  try { pkce.clear(); } catch { /* 忽略 */ }
+  for (const key of Object.values(KEYS)) {
+    try { sessionStorage.removeItem(key); } catch { /* 忽略 */ }
+  }
 }
 
 function clearCallbackURL(): void {

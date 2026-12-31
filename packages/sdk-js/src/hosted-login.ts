@@ -40,6 +40,31 @@ export type HostedLoginErrorCode =
   | "redirect_uri_missing"
   | "pkce_incomplete";
 
+export type HostedPageErrorCode = LoginBaseErrorCode | "tenant_missing";
+
+export interface HostedPageConfig {
+  loginBase: string;
+  tenantID: string;
+}
+
+/** Preview and email links carry only the tenant and optional one-time token.
+ * path is a single hosted route such as /login or /reset-password. */
+export function hostedPageURL(config: HostedPageConfig, path: string, token = ""): string {
+  const invalid = validateLoginBase(config.loginBase);
+  if (invalid) throw invalidHandshake(invalid, `loginBase 校验失败: ${invalid}`);
+  const tenantID = config.tenantID.trim();
+  if (!tenantID) throw invalidHandshake("tenant_missing", "tenantID 必填");
+  if (!/^\/[a-z0-9-]+$/.test(path)) {
+    throw invalidHandshake("base_invalid", "托管页面路径无效");
+  }
+  const url = new URL(config.loginBase.trim());
+  url.pathname = url.pathname.replace(/\/+$/, "") + path;
+  url.hash = "";
+  url.search = new URLSearchParams({ tenant_id: tenantID }).toString();
+  if (token) url.searchParams.set("token", token);
+  return url.toString();
+}
+
 const PRIVATE_IPV4 = /^(?:10|0)\.|^127\.|^169\.254\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\./;
 
 function isPlaceholder(host: string): boolean {
@@ -94,38 +119,21 @@ export interface HostedLoginPKCE {
   sessionExpired?: boolean;
 }
 
-/** 拼接登录路径：保留 loginBase 的路径前缀（反代部署在子路径下时同样成立）。 */
-function loginPath(base: URL): string {
-  return base.pathname.replace(/\/+$/, "") + HOSTED_LOGIN_PATH;
-}
-
 /**
  * 生成托管登录页的握手 URL。纯函数：不生成也不保存 verifier。
  * 校验失败抛 IAMError(VALIDATION_ERROR)，调用方不跳转。
  */
 export function hostedLoginURL(config: HostedLoginConfig, pkce: HostedLoginPKCE): string {
-  const rawBase = (config.loginBase || "").trim();
-  const invalid = validateLoginBase(rawBase);
-  if (invalid) {
-    throw invalidHandshake(invalid, `loginBase 校验失败: ${invalid}`);
-  }
-  const base = new URL(rawBase);
-
-  const tenantID = (config.tenantID || "").trim();
+  const url = new URL(hostedPageURL(config, HOSTED_LOGIN_PATH));
+  const tenantID = url.searchParams.get("tenant_id")!;
   const clientID = (config.clientID || "").trim();
   const redirectURI = (config.redirectURI || "").trim();
-  if (!tenantID) throw invalidHandshake("tenant_missing", "tenantID 必填");
   if (!clientID) throw invalidHandshake("client_missing", "clientID 必填");
   if (!redirectURI) throw invalidHandshake("redirect_uri_missing", "redirectURI 必填");
   if (!pkce.state || !pkce.nonce || !pkce.challenge) {
     throw invalidHandshake("pkce_incomplete", "PKCE state / nonce / challenge 必填");
   }
 
-  const url = new URL(base.toString());
-  url.pathname = loginPath(base);
-  url.username = "";
-  url.password = "";
-  url.hash = "";
   const params = new URLSearchParams({
     tenant_id: tenantID,
     client_id: clientID,

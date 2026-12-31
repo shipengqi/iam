@@ -519,10 +519,7 @@ export class IAMClient {
    * 调用方负责跳转（window.location.assign）；本方法不改动当前页面。
    * verifier 留在本域 PKCE 存储，只把 challenge 交给托管页。
    */
-  async hostedLoginURL(): Promise<string> {
-    if (!this.loginBase) {
-      throw new IAMError("loginBase 未配置，无法发起托管登录", "VALIDATION_ERROR");
-    }
+  async hostedLoginURL(input: { sessionExpired?: boolean } = {}): Promise<string> {
     const { state, nonce, challenge } = await this.pkce.begin();
     const config: HostedLoginConfig = {
       loginBase: this.loginBase,
@@ -531,7 +528,7 @@ export class IAMClient {
       redirectURI: this.redirectURI,
       resource: this.resource,
     };
-    return buildHostedLoginURL(config, { state, nonce, challenge });
+    return buildHostedLoginURL(config, { state, nonce, challenge, sessionExpired: input.sessionExpired });
   }
 
   /**

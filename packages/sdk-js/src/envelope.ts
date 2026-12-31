@@ -89,7 +89,9 @@ export async function requestRawResponse(input: EnvelopeRequestInput): Promise<R
   const body = (await response.json().catch(() => ({}))) as Envelope<unknown>;
   throw new IAMError(
     body.error?.message || `请求失败 (${response.status})`,
-    body.error?.code || "REQUEST_FAILED",
+    // OIDC userinfo can return a protocol error or an empty 401 body.
+    // Preserve explicit Envelope semantics, but let a bare 401 trigger refresh.
+    body.error?.code || (response.status === 401 ? "UNAUTHORIZED" : "REQUEST_FAILED"),
     body.error?.details,
     response.status,
   );

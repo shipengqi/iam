@@ -4,8 +4,8 @@ import { t, useI18n } from "./i18n/index.ts";
 import { memo, useEffect, useRef, useState } from "react";
 import { DEFAULT_MARK_URL, type ThemeMode } from "@iam/ui";
 import * as session from "./oidc.ts";
-import { enterConsole, LoginRedirectError } from "./console-session.ts";
-import { LOGIN_PAGE_ERROR_KEYS } from "./login-page-url.ts";
+import { enterConsole } from "./console-session.ts";
+import { authenticationErrorKey } from "./console-error.ts";
 import { ConnectionDialog, Notice, OneTimeCredentialModal } from "./components";
 import { ConsoleProvider, useConsole, useConsoleUI } from "./store";
 import type { MessageKey } from "./i18n/messages.ts";
@@ -243,7 +243,7 @@ function ConsoleShell() {
 export function App() {
   const { t } = useI18n();
   const [ready, setReady] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<MessageKey | null>(null);
   const [showFallback, setShowFallback] = useState(false);
   // StrictMode replays effects; an authorization code must only be consumed once.
   const entry = useRef<Promise<boolean> | null>(null);
@@ -254,9 +254,7 @@ export function App() {
       if (active) setReady(authenticated);
     }).catch((reason: unknown) => {
       if (!active) return;
-      setError(reason instanceof LoginRedirectError
-        ? t(LOGIN_PAGE_ERROR_KEYS[reason.code] as MessageKey)
-        : reason instanceof Error ? reason.message : t("error.consoleLoginFailed"));
+      setError(authenticationErrorKey(reason));
     });
     return () => { active = false; };
   }, []);
@@ -270,10 +268,8 @@ export function App() {
 
   const retryLogin = () => {
     setError(null);
-    void session.login().then((result) => {
-      if (!result.ok) setError(t(LOGIN_PAGE_ERROR_KEYS[result.code] as MessageKey));
-    }).catch((reason: unknown) => {
-      setError(reason instanceof Error ? reason.message : t("error.loginRedirectFailed"));
+    void session.login().catch((reason: unknown) => {
+      setError(authenticationErrorKey(reason));
     });
   };
 
@@ -283,7 +279,7 @@ export function App() {
         <div className="entry-mark" aria-hidden="true">IAM</div>
         {error ? <>
           <h1 className="entry-title">{t("app.loginFailed")}</h1>
-          <p className="entry-desc">{error}</p>
+          <p className="entry-desc">{t(error)}</p>
           <div className="entry-actions"><button className="btn primary" onClick={retryLogin}>{t("app.relogin")}</button></div>
         </> : <>
           <span className="entry-spinner" aria-hidden="true" />

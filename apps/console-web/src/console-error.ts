@@ -4,9 +4,44 @@ import { t } from "./i18n/index.ts";
 // 字段读取由 sdk-js 的 IAMError reader 唯一持有。
 
 import {
-  IAMError, errorClassOf, readIAMError,
+  IAMError, errorClassOf, publicTextClass, readIAMError,
   type IAMErrorClass, type IAMErrorCode, type IAMErrorView,
 } from "@iam/sdk-js";
+import type { MessageKey } from "./i18n/messages.ts";
+
+const HOSTED_PAGE_MESSAGE_KEYS: Record<string, MessageKey> = {
+  base_missing: "error.loginBaseMissing",
+  base_invalid: "error.loginBaseInvalid",
+  scheme: "error.loginBaseScheme",
+  credentials: "error.loginBaseCredentials",
+  placeholder: "error.loginBasePlaceholder",
+  tenant_missing: "error.noTenant",
+  client_missing: "error.loginRedirectFailed",
+  redirect_uri_missing: "error.loginRedirectFailed",
+  pkce_incomplete: "error.loginRedirectFailed",
+};
+
+/** Authentication UI translates SDK errors at render time, without server descriptions. */
+export function authenticationErrorKey(error: unknown): MessageKey {
+  const failure = readIAMError(error, "UNKNOWN", "");
+  const details = failure.details as { code?: unknown; oauth_error?: unknown } | undefined;
+  if (failure.code === "VALIDATION_ERROR" && typeof details?.code === "string") {
+    return HOSTED_PAGE_MESSAGE_KEYS[details.code] ?? "error.loginRedirectFailed";
+  }
+  if (typeof details?.oauth_error === "string") {
+    if (["access_denied", "login_required", "consent_required"].includes(details.oauth_error)) {
+      return "error.authorizationDenied";
+    }
+    if (["server_error", "temporarily_unavailable"].includes(details.oauth_error)) {
+      return "error.authorizationUnavailable";
+    }
+    return "error.authorizationFailed";
+  }
+  if (failure.code === "INVALID_GRANT") return "error.stateMismatch";
+  if (failure.code === "TOKEN_EXCHANGE_FAILED") return "error.missingRefreshToken";
+  return publicTextClass(failure.code) === "unavailable"
+    ? "error.authorizationUnavailable" : "error.consoleLoginFailed";
+}
 
 export interface ConsoleError extends IAMErrorView {}
 

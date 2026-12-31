@@ -5,8 +5,25 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readIAMError } from "./envelope.ts";
 import { HOSTED_LOGIN_KEYS, hostedLoginURL } from "./hosted-login.ts";
+import { IAMClient, pkceKeys } from "./index.ts";
 
 const PKCE = { state: "s1", nonce: "n1", challenge: "c1" };
+
+test("IAMClient forwards sessionExpired and keeps the verifier in its own storage", async () => {
+  const stored = new Map<string, string>();
+  const client = new IAMClient({ ...config(), pkceOwner: "hosted-test", pkceStorage: {
+    get: key => stored.get(key) ?? null,
+    set: (key, value) => { stored.set(key, value); },
+    remove: key => { stored.delete(key); },
+  } });
+  const url = new URL(await client.hostedLoginURL({ sessionExpired: true }));
+  assert.equal(url.searchParams.get("session_expired"), "1");
+  assert.equal(url.searchParams.get("state"), stored.get(pkceKeys("hosted-test").state));
+  assert.ok(stored.get(pkceKeys("hosted-test").verifier));
+  assert.equal(url.searchParams.has("code_verifier"), false);
+  const ordinary = new URL(await client.hostedLoginURL());
+  assert.equal(ordinary.searchParams.has("session_expired"), false);
+});
 
 function config(overrides: Partial<Parameters<typeof hostedLoginURL>[0]> = {}) {
   return {

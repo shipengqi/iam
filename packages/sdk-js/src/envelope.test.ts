@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 // @ts-ignore
 import { test } from "node:test";
-import { IAMError, requestEnvelope } from "./envelope.ts";
+import { IAMError, requestEnvelope, requestRawResponse } from "./envelope.ts";
 
 /** 用可编程响应替换全局 fetch，测试结束恢复。 */
 function stubFetch(status: number, body: unknown): () => void {
@@ -89,5 +89,16 @@ test("网络异常统一成 IAMError 且不泄漏底层原文", async () => {
     assert.ok(!error.message.includes("secret"), "网络异常原文只能进入 details");
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("raw protocol 401 supports refresh while explicit challenge semantics survive", async () => {
+  for (const body of [{}, { error: "invalid_token" }, { error: { code: "NEEDS_MFA" } }]) {
+    const restore = stubFetch(401, body);
+    try {
+      const error = await expectIAMError(requestRawResponse({ url: "/oauth2/userinfo" }));
+      assert.equal(error.code, typeof body.error === "object" ? "NEEDS_MFA" : "UNAUTHORIZED");
+      assert.equal(error.status, 401);
+    } finally { restore(); }
   }
 });

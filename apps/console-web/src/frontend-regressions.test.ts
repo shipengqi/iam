@@ -1,9 +1,10 @@
+import { resetTokenSession } from "./oidc.ts";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { createElement as h } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { ConsoleProvider, useConsole, useConsoleActions, useConsoleUI, useConsolePage } from "./store.tsx";
-import { api, resetTokenSession } from "./api.ts";
+import { api } from "./api.ts";
 import { tokenStore } from "./oidc.ts";
 import { AuditPage } from "./pages/audit-page.tsx";
 import { IdentityPage } from "./pages/identity-page.tsx";

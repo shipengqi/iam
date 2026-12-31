@@ -1,6 +1,7 @@
+import { IAMError } from "@iam/sdk-js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { enterConsole, LoginRedirectError, type ConsoleSessionPort } from "./console-session.ts";
+import { enterConsole, type ConsoleSessionPort } from "./console-session.ts";
 function session(callback = false, authenticated = false, valid = true) {
   const calls: string[] = [];
   const port: ConsoleSessionPort = {
@@ -10,7 +11,7 @@ function session(callback = false, authenticated = false, valid = true) {
     async validateSession() { calls.push("validate"); return valid; },
     async login(reason = "user") {
       calls.push(`login:${reason}`);
-      return { ok: true as const, url: "https://pages.acme.com/login", host: "pages.acme.com" };
+
     },
   };
   return { calls, port };
@@ -48,10 +49,10 @@ test("a failed callback cannot fall back to an old session or mount the console"
 
 test("a refused login redirect carries the code instead of mounting the console", async () => {
   const { calls, port } = session();
-  port.login = async () => { calls.push("login:user"); return { ok: false as const, code: "placeholder" }; };
+  port.login = async () => { calls.push("login:user"); throw new IAMError("invalid base", "VALIDATION_ERROR", { code: "placeholder" }); };
   let error: unknown;
   try { await enterConsole(port); } catch (reason) { error = reason; }
-  assert.ok(error instanceof LoginRedirectError);
-  assert.equal((error as LoginRedirectError).code, "placeholder");
+  assert.ok(error instanceof IAMError);
+  assert.deepEqual((error as IAMError).details, { code: "placeholder" });
   assert.deepEqual(calls, ["login:user"]);
 });

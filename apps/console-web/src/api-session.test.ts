@@ -1,3 +1,4 @@
+import { resetTokenSession } from "./oidc.ts";
 // node --test：验证 console API 请求真正接上 SDK TokenSession（401 自动刷新重试）。
 // @ts-ignore
 import assert from "node:assert/strict";
@@ -5,8 +6,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-ignore
 import { webcrypto } from "node:crypto";
-import { api, readConnection, resetTokenSession } from "./api.ts";
-import { storageKeys, tokenStore, logout } from "./oidc.ts";
+import { api, readConnection } from "./api.ts";
+import { storageKeys, tokenStore, logout, validateSession } from "./oidc.ts";
 import { loadConsoleRuntimeConfig } from "./runtime-config.ts";
 import { TokenSession } from "@iam/sdk-js";
 
@@ -97,6 +98,59 @@ test("FE-26: repeated expiry notifications start only one login redirect", async
     const session = spy.mock.calls[0].this as TokenSession;
     session.expire();
     assert.equal(redirects, 1);
+  });
+});
+
+test("login validation and management reads share one in-flight refresh", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "old", refreshToken: "rt", expiresAt: 1 });
+    let resolve!: (response: Response) => void;
+    let began!: () => void;
+    const started = new Promise<void>(yes => { began = yes; });
+    let refreshes = 0;
+    globalThis.fetch = async (input, init) => {
+      if (String(input).endsWith("/oauth2/token")) {
+        refreshes++;
+        began();
+        return new Promise<Response>(yes => { resolve = yes; });
+      }
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer new");
+      return new Response(JSON.stringify(String(input).endsWith("/oauth2/userinfo")
+        ? { sub: "u1" } : { success: true, data: [] }));
+    };
+    const validation = validateSession();
+    await started;
+    const users = api.loadUsers();
+    resolve(new Response(JSON.stringify({ access_token: "new", refresh_token: "new-rt", expires_in: 900 })));
+    assert.deepEqual(await Promise.all([validation, users]), [true, []]);
+    assert.equal(refreshes, 1);
+    assert.equal(tokenStore().read()?.refreshToken, "new-rt");
+  });
+});
+
+test("a definite userinfo rejection retires a concurrent management refresh", async () => {
+  await withBrowser(async () => {
+    tokenStore().write({ accessToken: "old", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+    let check!: (response: Response) => void;
+    let refresh!: (response: Response) => void;
+    let began!: () => void;
+    const started = new Promise<void>(yes => { began = yes; });
+    globalThis.fetch = async input => {
+      if (String(input).endsWith("/oauth2/userinfo")) return new Promise<Response>(yes => { check = yes; });
+      if (String(input).endsWith("/oauth2/token")) {
+        began();
+        return new Promise<Response>(yes => { refresh = yes; });
+      }
+      return new Response(JSON.stringify({ error: { code: "UNAUTHORIZED" } }), { status: 401 });
+    };
+    const validation = validateSession();
+    const users = api.loadUsers().then(() => null, error => error);
+    await started;
+    check(new Response(JSON.stringify({ error: { code: "FORBIDDEN" } }), { status: 403 }));
+    assert.equal(await validation, false);
+    refresh(new Response(JSON.stringify({ access_token: "late", refresh_token: "late-rt", expires_in: 900 })));
+    assert.equal((await users)?.code, "UNAUTHORIZED");
+    assert.equal(tokenStore().read(), null);
   });
 });
 

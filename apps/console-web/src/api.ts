@@ -3,7 +3,6 @@ import { t } from "./i18n/index.ts";
 // （由 oidc.ts 经托管登录页换发），不再手工填写；响应统一为 {success,data,error}。
 // 未登录时必须先完成认证。
 
-import { IAMClient, TokenSession } from "@iam/sdk-js";
 import type { ABACPolicy, Activity, AppBrandingView, AppItem, AuditEvent, Branding, Org, User, PendingItem, Provider, ScimToken, Role, Permission, RoleBinding, OverviewMetrics, Webhook } from "./data";
 import { auditTypeFromAction, toInstant } from "./audit-time.ts";
 import { RECENT_ACTIVITY_LIMIT, recentActivities } from "./recent-activity.ts";
@@ -31,7 +30,7 @@ function auditResultFromWire(raw: Json): AuditResult {
   }
   return "failure";
 }
-import { accessToken, isAuthenticated, login, oidcConfig, tokenStore } from "./oidc.ts";
+import { accessToken, isAuthenticated, oidcConfig, tokenSession } from "./oidc.ts";
 import { consoleRuntimeConfig } from "./runtime-config.ts";
 import { path } from "./admin-contract.generated.ts";
 import { roleScope } from "./scope.ts";
@@ -84,44 +83,6 @@ export function readConnection(): Connection {
 
 export function isConnected(): boolean {
   return isAuthenticated();
-}
-
-// token 会话：刷新算法/单飞/401 重试都在 SDK TokenSession；
-// app 只注入存储适配（oidc tokenStore）与「凭证失效 → 跳登录」回调。
-let session: TokenSession | null = null;
-let redirectingExpired = false;
-/** 重置 token 会话单例（测试隔离 / 重新登录后清 in-flight 状态）。 */
-export function resetTokenSession(): void {
-  session?.invalidate();
-  session = null;
-  redirectingExpired = false;
-}
-
-function tokenSession(): TokenSession {
-  if (!session) {
-    const cfg = oidcConfig();
-    const client = new IAMClient({
-      baseURL: cfg.authBase,
-      issuer: cfg.authBase || window.location.origin,
-      tenantID: cfg.tenant,
-      clientID: cfg.clientID,
-      redirectURI: cfg.redirectURI,
-    });
-    session = new TokenSession(client, tokenStore(), {
-      // 凭证彻底失效：清本地会话（TokenSession.expire 已清）后跳托管登录页。
-      // 标记原因让托管登录页说明「会话已过期」，并保留当前页供回调后恢复。
-      onExpired: () => {
-        if (redirectingExpired) return;
-        redirectingExpired = true;
-        // 后台刷新失效：跳转失败时不制造 unhandled rejection，也不猜备用地址。
-        // 主登录路径（enterConsole / 重新登录按钮）负责把 code 渲染成显式错误态。
-        void login("session-expired", cfg).then((result) => {
-          if (!result.ok) console.error("login redirect refused", result.code);
-        }).catch(() => { console.error("login redirect failed"); });
-      },
-    });
-  }
-  return session;
 }
 
 // 管理面 adapter：Bearer Token + X-Tenant-ID；401 自动刷新重试一次由

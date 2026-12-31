@@ -9,7 +9,7 @@ import { clearIDTokenCache } from "../../../packages/sdk-js/src/oauth.ts";
 import { webcrypto } from "node:crypto";
 import {
   login, completeLogin, accessToken, isAuthenticated, logout, validateSession,
-  isCallback, oidcConfig, storageKeys, tokenStore, clearLocalSession,
+  isCallback, oidcConfig, storageKeys, tokenStore, clearLocalSession, resetTokenSession, tokenSession,
 } from "./oidc.ts";
 
 import { HOSTED_LOGIN_KEYS, validateLoginBase } from "@iam/sdk-js";
@@ -55,7 +55,9 @@ function withBrowser(search: string, fn: (m: BrowserMock) => Promise<void>): Pro
   g.localStorage = storage(ls);
   g.sessionStorage = storage(ss);
   Object.defineProperty(g, "crypto", { value: webcrypto, configurable: true, writable: true });
+  resetTokenSession();
   const mock: BrowserMock = { assignCalls, replaceCalls, location, ls, ss, restore: () => {
+    resetTokenSession();
     g.window = prev.window; g.localStorage = prev.localStorage;
     g.sessionStorage = prev.sessionStorage; g.fetch = prev.fetch;
     if (prev.cryptoDesc) Object.defineProperty(g, "crypto", prev.cryptoDesc);
@@ -97,12 +99,11 @@ test("login 生成 PKCE 参数存本域并跳 pages-web（verifier 不出 consol
   });
 });
 
-test("占位/非法 loginBase 时 login 返回 code 且不跳转", async () => {
+test("占位/非法 loginBase 时 login 抛 SDK 错误且不跳转", async () => {
   for (const loginBase of ["https://pages.example.com", "ftp://pages.acme.com", "", "not-a-url"]) {
     await withBrowser("", async (m) => {
-      const result = await login("user", { ...testConfig, loginBase });
-      assert.equal(result.ok, false, loginBase);
-      if (!result.ok) assert.equal(result.code, validateLoginBase(loginBase), loginBase);
+      await assert.rejects(() => login("user", { ...testConfig, loginBase }),
+        (error: any) => error.code === "VALIDATION_ERROR" && error.details.code === validateLoginBase(loginBase));
       assert.equal(m.assignCalls.length, 0, loginBase);
     });
   }
@@ -211,15 +212,15 @@ test("console 与 SDK 直接模式键空间隔离；verifier 单次消费", asyn
 });
 
 test("validateSession 接受仍有效的本地凭据", async () => {
-  await withBrowser("", async (m) => {
-    m.ss.set(storageKeys.access, "at");
+  await withBrowser("", async () => {
+    tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
     const prevFetch = globalThis.fetch;
     let called = "";
     (globalThis as any).fetch = async (url: string, init: any) => {
       called = String(url);
-      assert.equal(init.headers.Authorization, "Bearer at");
-      assert.equal(init.headers["X-Tenant-ID"], "t1");
-      return { status: 200 };
+      assert.equal(new Headers(init.headers).get("Authorization"), "Bearer at");
+      assert.equal(new Headers(init.headers).get("X-Tenant-ID"), "t1");
+      return new Response("{}");
     };
     try {
       assert.equal(await validateSession(testConfig), true);
@@ -232,12 +233,12 @@ test("validateSession 接受仍有效的本地凭据", async () => {
 });
 
 test("validateSession 读完 userinfo 响应体，避免浏览器连接悬挂", async () => {
-  await withBrowser("", async (m) => {
-    m.ss.set(storageKeys.access, "at");
+  await withBrowser("", async () => {
+    tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
     const prevFetch = globalThis.fetch;
     let consumed = false;
     (globalThis as any).fetch = async () => ({
-      status: 200,
+      ok: true, status: 200,
       body: new Uint8Array([1]),
       arrayBuffer: async () => { consumed = true; return new ArrayBuffer(0); },
     });
@@ -252,25 +253,28 @@ test("validateSession 读完 userinfo 响应体，避免浏览器连接悬挂", 
 
 test("validateSession 只在明确拒绝时清会话，服务不可用时不冒充退出", async () => {
   for (const status of [401, 403]) {
-    await withBrowser("", async (m) => {
-      m.ss.set(storageKeys.access, "at");
+    await withBrowser("", async () => {
+      tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
       const prevFetch = globalThis.fetch;
-      (globalThis as any).fetch = async () => ({ status });
+      globalThis.fetch = async input => String(input).endsWith("/oauth2/token")
+        ? new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 })
+        : new Response("{}", { status });
       try {
         assert.equal(await validateSession(testConfig), false);
         assert.equal(isAuthenticated(), false);
+        if (status === 401) await login("session-expired", testConfig);
       } finally {
         globalThis.fetch = prevFetch;
       }
     });
   }
   for (const outcome of [{ status: 503 }, new Error("network down")]) {
-    await withBrowser("", async (m) => {
-      m.ss.set(storageKeys.access, "at");
+    await withBrowser("", async () => {
+      tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
       const prevFetch = globalThis.fetch;
       (globalThis as any).fetch = async () => {
         if (outcome instanceof Error) throw outcome;
-        return outcome;
+        return new Response("{}", { status: outcome.status });
       };
       try {
         assert.equal(await validateSession(testConfig), true);
@@ -282,10 +286,51 @@ test("validateSession 只在明确拒绝时清会话，服务不可用时不冒�
   }
 });
 
+test("userinfo 401 后的刷新故障保留凭据和 request_id，不跳登录", async () => {
+  for (const failure of ["network", "unavailable", "conflict"]) {
+    await withBrowser("", async (m) => {
+      tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+      let checks = 0;
+      globalThis.fetch = async input => {
+        if (String(input).endsWith("/oauth2/userinfo")) {
+          checks++;
+          return new Response("{}", { status: 401 });
+        }
+        if (failure === "network") throw new Error("response lost");
+        return new Response(JSON.stringify({ error: failure === "unavailable" ? "server_error" : "invalid_request" }), {
+          status: failure === "unavailable" ? 503 : 400,
+        });
+      };
+      assert.equal(await validateSession(testConfig), true, failure);
+      assert.equal(checks, 1);
+      assert.equal(tokenStore().read()?.refreshToken, "rt");
+      assert.ok(tokenStore().read()?.refreshRequestID);
+      assert.deepEqual(m.assignCalls, []);
+    });
+  }
+});
+
+test("明确刷新失效只发起一次过期登录，保留新握手供回调", async () => {
+  await withBrowser("", async m => {
+    tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
+    globalThis.fetch = async input => new Response(JSON.stringify(
+      String(input).endsWith("/oauth2/token") ? { error: "invalid_grant" } : {},
+    ), { status: String(input).endsWith("/oauth2/token") ? 400 : 401 });
+    assert.equal(await validateSession(testConfig), false);
+    await login("session-expired", testConfig);
+    assert.equal(m.assignCalls.length, 1);
+    assert.equal(tokenStore().read(), null);
+    const url = new URL(m.assignCalls[0]);
+    assert.equal(url.searchParams.get("session_expired"), "1");
+    assert.equal(m.ss.get(storageKeys.state), url.searchParams.get("state"));
+    assert.ok(m.ss.get(storageKeys.verifier));
+  });
+});
+
 test("logout 清本地 token；end_session 拒绝旧 hint 也不停在错误页", async () => {
   for (const status of [302, 401]) {
     await withBrowser("", async (m) => {
-      m.ss.set(storageKeys.access, "at");
+      tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
       m.ss.set(storageKeys.idToken, "idt");
       const prevFetch = globalThis.fetch;
       let endpoint = "";
@@ -302,7 +347,7 @@ test("logout 清本地 token；end_session 拒绝旧 hint 也不停在错误页"
       }
       assert.equal(isAuthenticated(), false);
       const url = new URL(endpoint);
-      assert.equal(url.origin + url.pathname, "https://auth.example.com/oauth2/end_session");
+      assert.equal(url.origin + url.pathname, "https://auth.example.com/t/t1/oauth2/end_session");
       assert.equal(url.searchParams.get("id_token_hint"), "idt");
       assert.equal(url.searchParams.get("client_id"), "console");
       assert.equal(url.searchParams.get("post_logout_redirect_uri"), "https://console.example.com/");
@@ -419,8 +464,6 @@ test("tokenStore 保留未完成刷新的 request_id，刷新落地后清除", a
 });
 
 test("刷新响应丢失后重试沿用同一 request_id（console 存储适配 + SDK 单飞）", async () => {
-  // @ts-ignore -- workspace 依赖，node ESM 可解析
-  const { IAMClient, TokenSession } = await import("@iam/sdk-js");
   await withBrowser("", async (m) => {
     tokenStore().write({
       accessToken: "at_old", refreshToken: "rt_old",
@@ -441,11 +484,7 @@ test("刷新响应丢失后重试沿用同一 request_id（console 存储适配 
       };
     };
     try {
-      const client = new IAMClient({
-        baseURL: "https://auth.example.com", issuer: "https://auth.example.com",
-        tenantID: "t1", clientID: "console", redirectURI: "https://console.example.com/",
-      });
-      const session = new TokenSession(client, tokenStore());
+      const session = tokenSession(testConfig);
       await (assert as any).rejects(
         () => session.accessToken(),
         (e: any) => e.code === "STATE_UNAVAILABLE",
@@ -540,7 +579,7 @@ test("completeLogin 清理遗留 localStorage token，并把新会话写入 sess
 
 test("logout 从 sessionStorage 读取 id_token 并同时清理遗留 localStorage token", async () => {
   await withBrowser("", async (m) => {
-    m.ss.set(storageKeys.access, "at");
+    tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 600_000 });
     m.ss.set(storageKeys.idToken, "idt-session");
     m.ls.set(storageKeys.access, "legacy-at");
     m.ls.set(storageKeys.idToken, "legacy-idt");
