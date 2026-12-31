@@ -22,7 +22,7 @@ test("TestVerifyMfaInvalidCodeReturnsRetryChallenge", async () => {
     throw codedError("VALIDATION_ERROR", { mfa_token: "tk_retry", attempts_left: 3 });
   }, current);
   assert.deepEqual(res, {
-    ok: false,
+    ok: false, code: "VALIDATION_ERROR",
     challenge: { token: "tk_retry", origin: "login", purpose: "login", availableFactors: [] },
   });
 });
@@ -34,7 +34,7 @@ test("TestVerifyMfaRecoveryCodeReturnsRestrictedChallenge", async () => {
     });
   }, current);
   assert.deepEqual(res, {
-    ok: false,
+    ok: false, code: "MFA_RECOVERY_REQUIRED",
     challenge: {
       token: "tk_rebind", origin: "login", purpose: "enroll", availableFactors: ["totp", "webauthn"],
     },
@@ -45,7 +45,7 @@ test("TestVerifyMfaExhaustedReturnsFailureWithoutChallenge", async () => {
   const res = await normalizeVerification(async () => {
     throw codedError("INVALID_MFA_CHALLENGE");
   }, current);
-  assert.deepEqual(res, { ok: false });
+  assert.deepEqual(res, { ok: false, code: "INVALID_MFA_CHALLENGE" });
 });
 
 test("TestVerifyMfaSystemErrorStillThrows", async () => {

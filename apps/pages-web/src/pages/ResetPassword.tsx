@@ -7,12 +7,11 @@ import { stripOneTimeToken } from "../page-navigation.ts";
 
 export function ResetPasswordPage({ navigate }: PageProps) {
   const { t } = useI18n();
-  const { submit, state, reset } = useAuth();
+  const { submit, state } = useAuth();
   const [token] = useState(() => new URLSearchParams(window.location.search).get("token") || "");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
 
-  useEffect(() => { reset(); }, [reset]);
   useEffect(stripOneTimeToken, []);
 
   function handleSubmit(event: FormEvent) {

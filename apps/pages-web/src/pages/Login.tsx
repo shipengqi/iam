@@ -3,10 +3,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  readIAMError,
   type ActiveTermView,
   type FederationProviderView,
-  type PublicTenantConfig,
 } from "@iam/sdk-js";
 import { useAuth } from "@iam/sdk-react";
 import { LoginFormView } from "@iam/ui/branding-view";
@@ -20,10 +18,10 @@ import { consumeFederationCallback, federationReturnURL } from "../federation-co
 import { useI18n } from "../i18n";
 import { zhCN, type MessageKey } from "../i18n/messages";
 
-export function LoginPage({ client, brand, config, navigate, onTenantResolved }: PageProps) {
+export function LoginPage({ client, brand, config, navigate }: PageProps) {
   const imageEnabled = config?.auth.captcha_image_enabled === true;
   const { t, locale } = useI18n();
-  const { submit, state, reset, continueAuthorization } = useAuth();
+  const { submit, state, continueAuthorization } = useAuth();
   const sessionExpired = new URLSearchParams(window.location.search).get("session_expired") === "1";
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -34,10 +32,6 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
   const [ldapUser, setLdapUser] = useState("");
   const [ldapPass, setLdapPass] = useState("");
 
-  // 租户发现结果供重提复用：行为挑战确认后 hook 会用最新闭包重建 intent，
-  // 但不能重复发现租户，故把解析结果留在 ref 里。
-  const tenantIDRef = useRef<string | undefined>(undefined);
-  const tenantConfigRef = useRef<PublicTenantConfig | null>(null);
   const flow = useCaptchaFlow({
     imageEnabled,
     behaviorEnabled: config?.auth.captcha_behavior_enabled === true,
@@ -47,16 +41,10 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
       identifier,
       password,
       captcha,
-      sso: !!(tenantConfigRef.current ?? config)?.auth.sso_enabled,
-      ...(tenantIDRef.current ? { tenantID: tenantIDRef.current } : {}),
+      sso: config?.auth.sso_enabled === true,
       ...(terms.accepted.length > 0 ? { termsVersionIDs: terms.accepted } : {}),
     }),
   });
-  const [discovering, setDiscovering] = useState(false);
-  const [discoveryError, setDiscoveryError] = useState<string | undefined>(undefined);
-
-  useEffect(() => { reset(); }, [reset]);
-
   // 外部 IdP 回调完成后由 auth-service 303 回 pages 登录页并带一次性标记；
   // 消费标记（同时从历史 URL 移除，避免刷新/后退重复触发）后按原握手参数
   // 继续 OIDC 授权。ref 防 StrictMode 双执行与并发重入。
@@ -79,38 +67,8 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
     return () => { active = false; };
   }, [client]);
 
-  /** null 表示发现失败且已展示错误；undefined 表示无需发现。 */
-  async function resolveTenant(): Promise<string | undefined | null> {
-    if (!(onTenantResolved && identifier.includes("@"))) return undefined;
-    setDiscovering(true);
-    setDiscoveryError(undefined);
-    try {
-      const tenantID = await client.discoverTenant(identifier);
-      tenantConfigRef.current = await client.forTenant(tenantID).getTenantConfig();
-      onTenantResolved(tenantID);
-      return tenantID;
-    } catch (error) {
-      const view = readIAMError(error, "UNKNOWN", t("login.failed"));
-      setDiscoveryError(
-        view.code === "TENANT_NOT_FOUND"
-          ? t("login.tenantNotFound")
-          : view.code === "STATE_UNAVAILABLE"
-            ? t("login.error.serviceUnavailable")
-            : t("login.failed"),
-      );
-      return null;
-    } finally {
-      setDiscovering(false);
-    }
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (discovering || state.busy) return;
-    tenantConfigRef.current = null;
-    const tenantID = await resolveTenant();
-    if (tenantID === null) return;
-    tenantIDRef.current = tenantID;
     flow.submit();
   }
 
@@ -126,7 +84,6 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
       providerKey: ldapProvider.key,
       username: ldapUser,
       password: ldapPass,
-      ...(tenantIDRef.current ? { tenantID: tenantIDRef.current } : {}),
     });
   }
 
@@ -145,9 +102,9 @@ export function LoginPage({ client, brand, config, navigate, onTenantResolved }:
           onIdentifierChange: setIdentifier,
           onPasswordChange: setPassword,
           onSubmit: handleSubmit,
-          busy: state.busy || discovering,
+          busy: state.busy,
           notice: flow.notice ?? (sessionExpired ? t("login.sessionExpired") : undefined),
-          error: discoveryError ?? (state.error ? t(state.error.key) : undefined),
+          error: state.error ? t(state.error.key) : undefined,
         }}
         captcha={flow.showImage ? (
           <Captcha client={client} kind="image" refreshKey={flow.refreshKey} onChange={flow.setAnswer} />

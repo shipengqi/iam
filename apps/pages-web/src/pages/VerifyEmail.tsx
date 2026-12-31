@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
-import { createOneShotGate } from "../one-shot";
 import { Captcha, type CaptchaAnswer } from "../components/Captcha";
 import { CaptchaModal } from "../components/CaptchaModal";
 import { useCaptchaFlow } from "../components/use-captcha-flow";
@@ -12,14 +11,12 @@ import { stripOneTimeToken } from "../page-navigation.ts";
 /** 邮箱验证页：从链接读取 token 自动验证；失败时可输入邮箱重发。 */
 export function VerifyEmailPage({ client, config, navigate }: PageProps) {
   const { t } = useI18n();
-  const { submit, state, reset } = useAuth();
+  const { submit, state } = useAuth();
   const imageEnabled = config?.auth.captcha_image_enabled === true;
   const [token] = useState(() => new URLSearchParams(window.location.search).get("token") || "");
   useEffect(stripOneTimeToken, []);
   const [identifier, setIdentifier] = useState("");
   const [submitted, setSubmitted] = useState(false);
-  // 一次性 token 的提交闸门：StrictMode 重跑 effect 或 submit 换引用时不再重复提交。
-  const gate = useRef(createOneShotGate());
   const flow = useCaptchaFlow({
     imageEnabled,
     behaviorEnabled: config?.auth.captcha_behavior_enabled === true,
@@ -33,19 +30,10 @@ export function VerifyEmailPage({ client, config, navigate }: PageProps) {
   });
 
   useEffect(() => {
-    // 登录页因 EMAIL_VERIFICATION_REQUIRED 跳入时已发信并置 screen="sent"，保留已发送提示态；
-    // 其余手工打开页面才清掉上一页残留的提交态，交给重发表单。
-    if (!token) {
-      if (state.screen !== "sent") reset();
-      return;
-    }
-    // StrictMode 会重跑 effect，而 reset() 会把在途提交的 busy 清掉，一次性 token
-    // 因此会被提交两次、第二次的「已消费」错误盖住成功态。闸门按 token 只放行一次。
-    if (!gate.current.claim(token)) return;
-    reset();
+    if (!token) return;
     setSubmitted(true);
     void submit({ kind: "verifyEmail", token });
-  }, [token, reset, submit]);
+  }, [token, submit]);
 
   function handleResend(event: FormEvent) {
     event.preventDefault();

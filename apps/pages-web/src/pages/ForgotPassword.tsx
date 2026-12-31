@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
 import type { PageProps } from "../types";
@@ -9,7 +9,7 @@ import { useI18n } from "../i18n";
 
 export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
   const { t } = useI18n();
-  const { submit, state, reset } = useAuth();
+  const { submit, state } = useAuth();
   const imageEnabled = config?.auth.captcha_image_enabled === true;
   const [identifier, setIdentifier] = useState("");
   const flow = useCaptchaFlow({
@@ -24,7 +24,6 @@ export function ForgotPasswordPage({ client, config, navigate }: PageProps) {
     }),
   });
 
-  useEffect(() => { reset(); }, [reset]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();

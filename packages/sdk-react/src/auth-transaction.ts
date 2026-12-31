@@ -3,7 +3,7 @@
 // 不变量：validate 在 module 内且失败零 IO；needs_mfa 挑战由 module 持有；
 // PKCE 授权跳转只在一处；busy 在发 IO 前落、finally 清；IAMError.code 原样保留，服务端原文永不进入未认证 UI。
 
-import { readIAMError, type IAMClient } from "@iam/sdk-js";
+import { readIAMError, type IAMClient, type PublicTenantConfig } from "@iam/sdk-js";
 import { failureKeyOf } from "./auth-failure.ts";
 import { normalizeLogin, normalizeVerification } from "./challenge-normalizer.ts";
 import { MESSAGE_KEYS, type MessageKey } from "./messages.ts";
@@ -16,6 +16,7 @@ import type {
   AuthResult,
   AuthState,
   AuthTransaction,
+  AuthTransactionOptions,
   LoginOutcome,
   SuccessScreen,
   WebAuthnCredentialView,
@@ -28,6 +29,7 @@ export type {
   AuthResult,
   AuthState,
   AuthTransaction,
+  AuthTransactionOptions,
   CaptchaRef,
   Destination,
   LoginOutcome,
@@ -128,46 +130,41 @@ function okScreen(screen: Exclude<SuccessScreen, null>): AuthResult {
  * 生产与测试共用的状态机工厂。
  * client 可直接传 IAMClient 实例或解析函数（React provider 在运行配置重载后按需取新实例），
  * 测试经 stubbed fetch 构造真实 IAMClient，直接覆盖 URL / method / wire 载荷。
+ * 在途租约独立于视图代次：reset 废弃结果，但不能释放尚未完成的提交。
  */
 export function createAuthTransaction(
   clientInput: IAMClient | (() => IAMClient),
   effects: AuthEffects,
+  optionsInput: AuthTransactionOptions | (() => AuthTransactionOptions) = {},
 ): AuthTransaction {
   const resolveClient = typeof clientInput === "function" ? clientInput : () => clientInput;
-  const clientFor = (tenantID?: string): IAMClient => {
+  const resolveOptions = typeof optionsInput === "function" ? optionsInput : () => optionsInput;
+  let activeTenantID: string | undefined;
+  let discovery: { identifier: string; tenantID: string; config: PublicTenantConfig } | null = null;
+  const clientFor = (tenantID = activeTenantID): IAMClient => {
     const base = resolveClient();
-    return tenantID ? base.forTenant(tenantID) : base;
+    return tenantID && tenantID !== base.tenantID ? base.forTenant(tenantID) : base;
   };
 
   let state: AuthState = {
-    busy: false,
-    error: null,
-    challenge: null,
-    credentials: [],
-    screen: null,
-    authorizationURL: null,
-    enrollment: null,
+    busy: false, error: null, challenge: null, credentials: [],
+    screen: null, authorizationURL: null, enrollment: null,
   };
   const listeners = new Set<() => void>();
+  let generation = 0;
+  let inFlight: { generation: number } | null = null;
+  let currentScreen: string | null = null;
+  const superseded = Symbol("superseded");
 
   function patch(next: Partial<AuthState>): void {
-    let changed = false;
-    for (const key of Object.keys(next) as Array<keyof AuthState>) {
-      if (!Object.is(state[key], next[key])) {
-        changed = true;
-        break;
-      }
-    }
-    if (!changed) return;
+    if (!(Object.keys(next) as Array<keyof AuthState>).some(key => !Object.is(state[key], next[key]))) return;
     state = { ...state, ...next };
     for (const listener of [...listeners]) listener();
   }
 
   function subscribe(listener: () => void): () => void {
     listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
+    return () => { listeners.delete(listener); };
   }
 
   function failed(error: AuthFailure): AuthResult {
@@ -175,167 +172,223 @@ export function createAuthTransaction(
     return { status: "failed", error };
   }
 
-  function challengeToken(): string | null {
-    return state.challenge?.token ?? null;
+  function reset(): void {
+    generation++;
+    discovery = null;
+    patch({ error: null, challenge: null, screen: null, authorizationURL: null, enrollment: null });
   }
 
-  async function authorize(): Promise<AuthResult> {
-    const url = state.authorizationURL ?? await resolveClient().authorizeURL();
+  function enterScreen(screen: string): void {
+    if (currentScreen === screen) return;
+    const previous = currentScreen;
+    currentScreen = screen;
+    if (previous !== null) reset();
+  }
+
+  function navigate(screen: "mfa" | "login" | "verify-email"): void {
+    // 模块发起的续接已经发布对应状态，路由绑定不得再次清空它。
+    currentScreen = screen;
+    effects.navigate(screen);
+  }
+
+  interface Operation {
+    client: IAMClient;
+    check(): void;
+    wait<T>(promise: Promise<T>): Promise<T>;
+  }
+
+  async function run(kind: AuthIntent["kind"], action: (op: Operation) => Promise<AuthResult>): Promise<AuthResult> {
+    if (inFlight) return { status: "ignored" };
+    const lease = { generation };
+    inFlight = lease;
+    patch({ busy: true, error: null });
+    try {
+      const op: Operation = {
+        client: clientFor(),
+        check(): void {
+          if (lease.generation !== generation) throw superseded;
+        },
+        async wait<T>(promise: Promise<T>): Promise<T> {
+          const value = await promise;
+          if (lease.generation !== generation) throw superseded;
+          return value;
+        },
+      };
+      if (lease.generation !== generation) throw superseded;
+      return await action(op);
+    } catch (error) {
+      if (lease.generation !== generation || error === superseded) return { status: "ignored" };
+      const code = readErrorCode(error, "AUTH_FAILED");
+      if (code === "CAPTCHA_REQUIRED") {
+        const raw = readErrorDetails(error)?.kinds;
+        const kinds = Array.isArray(raw)
+          ? raw.filter((k): k is "image" | "behavior" => k === "image" || k === "behavior") : [];
+        patch({ error: null });
+        return { status: "captcha-required", kinds: kinds.length ? kinds : ["image"] };
+      }
+      if (code === "EMAIL_VERIFICATION_REQUIRED") {
+        patch({ error: null, screen: "sent" });
+        navigate("verify-email");
+        return okScreen("sent");
+      }
+      return failed({ code, key: failureKeyOf(code, kind) });
+    } finally {
+      if (inFlight === lease) {
+        inFlight = null;
+        patch({ busy: false });
+      }
+    }
+  }
+
+  async function authorize(op: Operation): Promise<AuthResult> {
+    op.check();
+    const url = state.authorizationURL ?? await op.wait(op.client.authorizeURL());
     patch({ authorizationURL: null });
+    op.check();
     effects.assign(url);
     return { status: "success", destination: { type: "authorize" } };
   }
 
-  async function completeLoginOutcome(outcome: LoginOutcome): Promise<AuthResult> {
+  async function completeLoginOutcome(op: Operation, outcome: LoginOutcome): Promise<AuthResult> {
+    op.check();
     if (outcome.authorizationURL) patch({ authorizationURL: outcome.authorizationURL });
     if (outcome.challenge) {
       patch({ challenge: outcome.challenge });
-      effects.navigate("mfa");
+      op.check();
+      navigate("mfa");
       return { status: "mfa-required", challenge: outcome.challenge };
     }
-    return await authorize();
+    return await authorize(op);
   }
 
-  async function continueAuthorization(): Promise<AuthResult> {
-    if (state.busy) return { status: "ignored" };
-    patch({ busy: true, error: null });
-    try {
-      return await authorize();
-    } catch (error) {
-      const code = readErrorCode(error, "AUTH_FAILED");
-      return failed({ code, key: failureKeyOf(code, "login") });
-    } finally {
-      patch({ busy: false });
-    }
+  function continueAuthorization(): Promise<AuthResult> {
+    return run("login", authorize);
   }
 
-  async function loadCredentials(): Promise<void> {
-    const result = await resolveClient().webAuthnCredentials();
+  async function loadCredentials(op: Operation): Promise<void> {
+    const result = await op.wait(op.client.webAuthnCredentials());
     patch({ credentials: (result.credentials ?? []) as WebAuthnCredentialView[] });
   }
 
   async function refreshCredentials(): Promise<void> {
+    const version = generation;
     try {
-      await loadCredentials();
-      patch({ error: null });
+      const result = await clientFor().webAuthnCredentials();
+      if (version !== generation) return;
+      patch({ credentials: (result.credentials ?? []) as WebAuthnCredentialView[], error: null });
     } catch (error) {
-      patch({
-        error: {
-          code: readErrorCode(error, "CREDENTIAL_REFRESH_FAILED"),
-          key: MESSAGE_KEYS.credentialRefreshFailed,
-        },
-      });
+      if (version !== generation) return;
+      patch({ error: { code: readErrorCode(error, "CREDENTIAL_REFRESH_FAILED"), key: MESSAGE_KEYS.credentialRefreshFailed } });
     }
   }
 
-  async function submit(intent: AuthIntent): Promise<AuthResult> {
-    if (state.busy) return { status: "ignored" };
-    const invalid = validate(intent);
-    if (invalid) {
-      return failed({ code: invalid.code, key: invalid.key });
+  async function verify(op: Operation, code: string, confirm: boolean): Promise<AuthResult> {
+    const current = state.challenge;
+    if (!current) return failed({ code: "VALIDATION_CHALLENGE_MISSING", key: MESSAGE_KEYS.mfaChallengeMissing });
+    const result = await op.wait(normalizeVerification(
+      () => confirm ? op.client.confirmMfa(code, current.token) : op.client.verifyMfa(code, current.token),
+      current,
+    ));
+    if (result.ok) {
+      patch({ challenge: null, enrollment: null, screen: null,
+        ...(result.authorizationURL ? { authorizationURL: result.authorizationURL } : {}) });
+      return await authorize(op);
     }
-    patch({ busy: true, error: null });
-    try {
+    if (result.challenge) {
+      patch({ challenge: result.challenge });
+      if (!confirm && result.challenge.purpose === "enroll") {
+        patch({ enrollment: null, screen: null, error: null });
+        op.check();
+        navigate("mfa");
+        return { status: "mfa-required", challenge: result.challenge };
+      }
+    } else {
+      patch({ challenge: null, enrollment: null, screen: null });
+    }
+    return failed({ code: confirm ? result.code : "MFA_FAILED", key: failureKeyOf(result.code, confirm ? "mfaConfirm" : "mfa") });
+  }
+
+  async function submit(intent: AuthIntent): Promise<AuthResult> {
+    if (inFlight) return { status: "ignored" };
+    const invalid = validate(intent);
+    if (invalid) return failed({ code: invalid.code, key: invalid.key });
+    return run(intent.kind, async op => {
       switch (intent.kind) {
         case "login": {
-          const client = clientFor(intent.tenantID);
-          const authorization = client.authorizationBinding?.();
+          const identifier = intent.identifier.trim();
+          const options = resolveOptions();
+          let sso = intent.sso;
+          let tenantID = intent.tenantID;
+          if (!tenantID && options.onTenantResolved && identifier.includes("@")) {
+            if (!discovery || discovery.identifier !== identifier) {
+              // 先读完整安全策略再绑定；失败不沿用上一次邮箱的租户。
+              discovery = null;
+              tenantID = await op.wait(resolveClient().discoverTenant(identifier));
+              const config = await op.wait(clientFor(tenantID).getTenantConfig());
+              discovery = { identifier, tenantID, config };
+            }
+            tenantID = discovery.tenantID;
+            sso = discovery.config.auth.sso_enabled === true;
+            activeTenantID = tenantID;
+            op.client = clientFor(tenantID);
+            options.onTenantResolved(tenantID);
+          } else {
+            activeTenantID = tenantID ?? resolveClient().tenantID;
+            op.client = clientFor();
+          }
+          patch({ challenge: null, enrollment: null, screen: null, authorizationURL: null });
+          const authorization = op.client.authorizationBinding?.();
           const payload = {
-            identifier: intent.identifier,
-            password: intent.password,
+            identifier: intent.identifier, password: intent.password,
             ...(intent.captcha ? { captcha: intent.captcha } : {}),
             ...(intent.termsVersionIDs?.length ? { termsVersionIDs: intent.termsVersionIDs } : {}),
             ...(authorization ? { authorization } : {}),
           };
-          const outcome = await normalizeLogin(
-            () => (intent.sso ? client.ssoLogin(payload) : client.login(payload)),
-            intent.sso ? "ssoLogin" : "login",
-          );
-          return await completeLoginOutcome(outcome);
+          const outcome = await op.wait(normalizeLogin(
+            () => sso ? op.client.ssoLogin(payload) : op.client.login(payload), sso ? "ssoLogin" : "login",
+          ));
+          return await completeLoginOutcome(op, outcome);
         }
         case "ldapLogin": {
-          const client = clientFor(intent.tenantID);
-          const outcome = await normalizeLogin(
-            () => client.ldapLogin(intent.providerKey.trim(), intent.username.trim(), intent.password),
-            "ssoLogin",
-          );
-          return await completeLoginOutcome(outcome);
+          activeTenantID = intent.tenantID ?? activeTenantID ?? resolveClient().tenantID;
+          op.client = clientFor();
+          patch({ challenge: null, enrollment: null, screen: null, authorizationURL: null });
+          const outcome = await op.wait(normalizeLogin(
+            () => op.client.ldapLogin(intent.providerKey.trim(), intent.username.trim(), intent.password), "ssoLogin",
+          ));
+          return await completeLoginOutcome(op, outcome);
         }
         case "forgotPassword":
-          await resolveClient().forgotPassword({
-            identifier: intent.identifier,
-            ...(intent.captcha ? { captcha: intent.captcha } : {}),
-          });
+          await op.wait(op.client.forgotPassword({ identifier: intent.identifier, ...(intent.captcha ? { captcha: intent.captcha } : {}) }));
           patch({ screen: "sent" });
           return okScreen("sent");
         case "resetPassword":
-          await resolveClient().resetPassword(intent.token, intent.password);
+          await op.wait(op.client.resetPassword(intent.token, intent.password));
           patch({ screen: "done" });
           return okScreen("done");
         case "verifyEmail":
-          await resolveClient().verifyEmail(intent.token);
+          await op.wait(op.client.verifyEmail(intent.token));
           patch({ screen: "done" });
           return okScreen("done");
         case "resendVerification":
-          await resolveClient().resendEmailVerification({
-            identifier: intent.identifier,
-            ...(intent.captcha ? { captcha: intent.captcha } : {}),
-          });
+          await op.wait(op.client.resendEmailVerification({ identifier: intent.identifier, ...(intent.captcha ? { captcha: intent.captcha } : {}) }));
           patch({ screen: "sent" });
           return okScreen("sent");
         case "register":
-          await resolveClient().register({
-            ...(intent.phone ? { phone: intent.phone } : {}),
-            ...(intent.email ? { email: intent.email } : {}),
-            ...(intent.displayName ? { display_name: intent.displayName } : {}),
-            password: intent.password,
+          await op.wait(op.client.register({
+            ...(intent.phone ? { phone: intent.phone } : {}), ...(intent.email ? { email: intent.email } : {}),
+            ...(intent.displayName ? { display_name: intent.displayName } : {}), password: intent.password,
             ...(intent.termsVersionIDs?.length ? { terms_version_ids: intent.termsVersionIDs } : {}),
             ...(intent.captcha ? { captcha: intent.captcha } : {}),
-          });
+          }));
           patch({ screen: "done" });
           return okScreen("done");
-        case "mfa": {
-          const current = state.challenge;
-          if (!current) {
-            return failed({
-              code: "VALIDATION_CHALLENGE_MISSING",
-              key: MESSAGE_KEYS.mfaChallengeMissing,
-            });
-          }
-          const result = await normalizeVerification(
-            () => resolveClient().verifyMfa(intent.code, current.token),
-            current,
-          );
-          if (result.ok) {
-            patch(result.authorizationURL
-              ? { authorizationURL: result.authorizationURL, challenge: null }
-              : { challenge: null });
-            return await authorize();
-          }
-          if (result.challenge) {
-            if (result.challenge.purpose === "enroll") {
-              patch({ challenge: result.challenge, enrollment: null, error: null });
-              effects.navigate("mfa");
-              return { status: "mfa-required", challenge: result.challenge };
-            }
-            patch({ challenge: result.challenge });
-          } else {
-            patch({ challenge: null });
-          }
-          return failed({
-            code: "MFA_FAILED",
-            key: MESSAGE_KEYS.mfaFailed,
-          });
-        }
+        case "mfa": return await verify(op, intent.code, false);
+        case "mfaConfirm": return await verify(op, intent.code, true);
         case "mfaEnroll": {
-          const token = challengeToken();
-          if (!token) {
-            return failed({
-              code: "VALIDATION_CHALLENGE_MISSING",
-              key: MESSAGE_KEYS.mfaChallengeMissing,
-            });
-          }
-          const enrollment = await resolveClient().enrollMfa(token);
+          const token = state.challenge?.token;
+          if (!token) return failed({ code: "VALIDATION_CHALLENGE_MISSING", key: MESSAGE_KEYS.mfaChallengeMissing });
+          const enrollment = await op.wait(op.client.enrollMfa(token));
           patch({
             enrollment: {
               secret: enrollment.secret,
@@ -346,110 +399,31 @@ export function createAuthTransaction(
           });
           return okScreen("enroll");
         }
-        case "mfaConfirm": {
-          const current = state.challenge;
-          const token = challengeToken();
-          if (!token) {
-            return failed({
-              code: "VALIDATION_CHALLENGE_MISSING",
-              key: MESSAGE_KEYS.mfaChallengeMissing,
-            });
-          }
-          try {
-            const delivered = await resolveClient().confirmMfa(intent.code, token);
-            patch(delivered.authorization_url
-              ? { authorizationURL: delivered.authorization_url, enrollment: null, challenge: null }
-              : { enrollment: null, challenge: null });
-            return await authorize();
-          } catch (confirmErr) {
-            const confirmCode = readErrorCode(confirmErr, "");
-            const details = readErrorDetails(confirmErr);
-            const nextToken = details && typeof details.mfa_token === "string" ? details.mfa_token : "";
-            if (nextToken && current) {
-              patch({ challenge: { ...current, token: nextToken } });
-            } else if (confirmCode === "INVALID_MFA_CHALLENGE") {
-              patch({ challenge: null, enrollment: null });
-            }
-            throw confirmErr;
-          }
-        }
         case "passkeyLogin": {
-          const client = resolveClient();
-          const ceremony = await client.webAuthnLoginBegin(intent.identifier.trim());
-          const credential = await effects.passkey(ceremony.options as Record<string, unknown>, "get");
-          const authorization = client.authorizationBinding?.();
-          const delivered = await client.webAuthnLoginFinish(ceremony.session_id, credential, authorization);
-          if (delivered?.authorization_url) {
-            patch({ authorizationURL: delivered.authorization_url });
-          }
-          return await authorize();
+          const ceremony = await op.wait(op.client.webAuthnLoginBegin(intent.identifier.trim()));
+          const credential = await op.wait(effects.passkey(ceremony.options as Record<string, unknown>, "get"));
+          const delivered = await op.wait(op.client.webAuthnLoginFinish(ceremony.session_id, credential, op.client.authorizationBinding?.()));
+          if (delivered?.authorization_url) patch({ authorizationURL: delivered.authorization_url });
+          return await authorize(op);
         }
         case "passkeyRegister": {
-          const client = resolveClient();
-          const ceremony = await client.webAuthnRegisterBegin();
-          const credential = await effects.passkey(ceremony.options as Record<string, unknown>, "create");
-          await client.webAuthnRegisterFinish(ceremony.session_id, credential);
-          await loadCredentials();
+          const ceremony = await op.wait(op.client.webAuthnRegisterBegin());
+          const credential = await op.wait(effects.passkey(ceremony.options as Record<string, unknown>, "create"));
+          await op.wait(op.client.webAuthnRegisterFinish(ceremony.session_id, credential));
+          await loadCredentials(op);
           return { status: "success", destination: { type: "refresh-credentials" } };
         }
-        case "passkeyRemove": {
-          await resolveClient().webAuthnDeleteCredential(intent.credentialID);
-          await loadCredentials();
+        case "passkeyRemove":
+          await op.wait(op.client.webAuthnDeleteCredential(intent.credentialID));
+          await loadCredentials(op);
           return { status: "success", destination: { type: "refresh-credentials" } };
-        }
         default: {
           const exhaustive: never = intent;
           return exhaustive;
         }
       }
-    } catch (error) {
-      const code = readErrorCode(error, "AUTH_FAILED");
-      if (code === "CAPTCHA_REQUIRED") {
-        const details = readErrorDetails(error);
-        const raw = details?.kinds;
-        const kinds = Array.isArray(raw)
-          ? raw.filter((k): k is "image" | "behavior" => k === "image" || k === "behavior")
-          : [];
-        patch({ error: null });
-        return {
-          status: "captcha-required",
-          kinds: kinds.length > 0 ? kinds : ["image"],
-        };
-      }
-      if (code === "EMAIL_VERIFICATION_REQUIRED") {
-        patch({ error: null, screen: "sent" });
-        effects.navigate("verify-email");
-        return { status: "success", destination: { type: "screen", screen: "sent" } };
-      }
-      const errorResult: AuthFailure = {
-        code,
-        key: failureKeyOf(code, intent.kind),
-      };
-      return failed(errorResult);
-    } finally {
-      patch({ busy: false });
-    }
-  }
-
-  function reset(): void {
-    patch({
-      busy: false,
-      error: null,
-      challenge: null,
-      screen: null,
-      authorizationURL: null,
-      enrollment: null,
     });
   }
 
-  return {
-    submit,
-    continueAuthorization,
-    get state(): AuthState {
-      return state;
-    },
-    subscribe,
-    refreshCredentials,
-    reset,
-  };
+  return { submit, continueAuthorization, get state(): AuthState { return state; }, subscribe, refreshCredentials, enterScreen, reset };
 }

@@ -155,7 +155,6 @@ export function App({ runtime }: { runtime: PagesRuntimeConfig }) {
 
   const pageProps = {
     client, brand, config, navigate,
-    onTenantResolved: explicitTenantID ? undefined : onTenantResolved,
   };
 
   return (
@@ -166,7 +165,12 @@ export function App({ runtime }: { runtime: PagesRuntimeConfig }) {
           resolved={resolved}
           onToggleTheme={() => setThemeMode(resolved === "light" ? "dark" : "light")}
         >
-          <IamProvider client={client} navigate={navigate}>
+          <IamProvider
+            client={client}
+            navigate={navigate}
+            screen={page ?? "unknown"}
+            onTenantResolved={explicitTenantID ? undefined : onTenantResolved}
+          >
             {page === "error" ? (
               <ErrorState kind={navigationErrorKind(window.location.search)} />
             ) : configFailed ? (

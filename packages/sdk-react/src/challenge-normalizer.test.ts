@@ -95,7 +95,7 @@ test("恢复码被接受：MFA_RECOVERY_REQUIRED 归一为受限重绑挑战", a
     });
   }, challenge());
   assert.deepEqual(result, {
-    ok: false,
+    ok: false, code: "MFA_RECOVERY_REQUIRED",
     challenge: { token: "tk_rebind", origin: "login", purpose: "enroll", availableFactors: ["totp"] },
   });
 });
@@ -106,13 +106,13 @@ test("验证码错误只换 token；挑战作废清挑战；系统错误原样�
       throw codedError("VALIDATION_ERROR", { mfa_token: "tk_retry", attempts_left: 3 });
     }, { ...challenge(), purpose: "enroll", availableFactors: ["totp"] }),
     {
-      ok: false,
+      ok: false, code: "VALIDATION_ERROR",
       challenge: { token: "tk_retry", origin: "login", purpose: "enroll", availableFactors: ["totp"] },
     },
   );
   assert.deepEqual(
     await normalizeVerification(async () => { throw codedError("INVALID_MFA_CHALLENGE"); }, challenge()),
-    { ok: false },
+    { ok: false, code: "INVALID_MFA_CHALLENGE" },
   );
   const system = codedError("STATE_UNAVAILABLE", { reason: "redis down" });
   assert.equal(await expectThrown(normalizeVerification(async () => { throw system; }, challenge())), system);

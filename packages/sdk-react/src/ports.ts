@@ -101,15 +101,15 @@ export interface AuthState {
 /**
  * MFA 验证结果。归一化器把传输形态收敛为两种结果：
  * - `{ok:true}`：验证通过；
- * - `{ok:false, challenge}`：服务端重签的新挑战。purpose=login 时续试，
+ * - `{ok:false, code, challenge}`：服务端重签的新挑战。purpose=login 时续试，
  *   purpose=enroll 时是恢复码/首次绑定驱动的受限重绑，页面据此切换；
- * - `{ok:false}`：挑战已作废（次数用尽）或跨租户，必须回到重新输密码。
+ * - `{ok:false, code}`：挑战已作废（次数用尽）或跨租户，必须回到重新输密码。
  *
  * 相对有效期 expires_in 由服务端权威执行，客户端 interface 不保留副本。
  */
 export type MfaVerifyResult =
   | { ok: true; authorizationURL?: string }
-  | { ok: false; challenge?: MfaChallenge };
+  | { ok: false; challenge?: MfaChallenge; code: string };
 
 /** passkey ceremony 种类；浏览器 adapter 据此择一调用 createPasskey / getPasskey。 */
 export type PasskeyCeremony = "create" | "get";
@@ -119,6 +119,11 @@ export interface AuthEffects {
   assign(url: string): void;
   navigate(screen: "mfa" | "login" | "verify-email"): void;
   passkey(options: Record<string, unknown>, kind: PasskeyCeremony): Promise<Record<string, unknown>>;
+}
+
+/** 租户发现由宿主启用；仅通知已读取安全策略的租户。 */
+export interface AuthTransactionOptions {
+  onTenantResolved?: (tenantID: string) => void;
 }
 
 /** 唯一外部 seam。 */
@@ -136,5 +141,8 @@ export interface AuthTransaction {
    */
   subscribe(listener: () => void): () => void;
   refreshCredentials(): Promise<void>;
+  /** 宿主路由绑定；同一页面重复进入是幂等的。 */
+  enterScreen(screen: string): void;
+  /** 清除视图并废弃迟到结果；在途提交结束前仍保持 busy。 */
   reset(): void;
 }

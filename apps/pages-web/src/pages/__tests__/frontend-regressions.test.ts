@@ -34,8 +34,8 @@ function deferred<T>() {
 }
 const client = () => new IAMClient({ baseURL: "https://auth.example", tenantID: "old", redirectURI: "https://rp.example/" });
 const props = (value: IAMClient) => ({ client: value, config: { auth: { sso_enabled: true } } as any, brand: DEFAULT_BRAND, navigate() {} });
-function tree(value: IAMClient, child: ReturnType<typeof h>) {
-  return h(I18nProvider, null, h(IamProvider, { client: value, navigate() {}, children: child }));
+function tree(value: IAMClient, child: ReturnType<typeof h>, extra: { screen?: string; onTenantResolved?: (id: string) => void } = {}) {
+  return h(I18nProvider, null, h(IamProvider, { client: value, navigate() {}, children: child, ...extra }));
 }
 async function mount(node: ReturnType<typeof h>, options?: Parameters<typeof create>[1]) {
   let view!: ReactTestRenderer;
@@ -52,7 +52,7 @@ test("FE-14: discovery awaits the new tenant config and uses its SSO policy", as
   ctx.mock.method(value, "getTenantConfig", () => config.promise);
   ctx.mock.method(value, "login", async () => { calls.push("login"); throw new IAMError("stop", "FORBIDDEN"); });
   ctx.mock.method(value, "ssoLogin", async () => { calls.push("ssoLogin"); throw new IAMError("stop", "FORBIDDEN"); });
-  const view = await mount(tree(value, h(LoginPage, { ...props(value), onTenantResolved: () => calls.push("resolved") })));
+  const view = await mount(tree(value, h(LoginPage, props(value)), { screen: "login", onTenantResolved: () => calls.push("resolved") }));
   await act(async () => view.root.findByProps({ autoComplete: "username" }).props.onChange({ target: { value: "a@example.com" } }));
   await act(async () => view.root.findByProps({ autoComplete: "current-password" }).props.onChange({ target: { value: "Password123!" } }));
   await act(async () => { void view.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
@@ -149,10 +149,10 @@ test("FE-29: mounting Passkey clears the previous page's success/error state", a
   ctx.mock.method(value, "forgotPassword", async () => {});
   let auth!: ReturnType<typeof useAuth>;
   function Probe({ passkey }: { passkey: boolean }) { auth = useAuth(); return passkey ? h(PasskeyPage, props(value)) : null; }
-  const view = await mount(tree(value, h(Probe, { passkey: false })));
+  const view = await mount(tree(value, h(Probe, { passkey: false }), { screen: "forgot-password" }));
   await act(async () => { await auth.submit({ kind: "forgotPassword", identifier: "a@example.com" }); });
   assert.equal(auth.state.screen, "sent");
-  await act(async () => view.update(tree(value, h(Probe, { passkey: true }))));
+  await act(async () => view.update(tree(value, h(Probe, { passkey: true }), { screen: "passkey" })));
   assert.equal(auth.state.screen, null); assert.equal(auth.state.error, null);
 });
 
@@ -222,4 +222,39 @@ test("R08: provider click passes absolute pages return_to", async ctx => {
     "https://pages.example/login?tenant_id=t1&client_id=console&state=rp-state",
   );
   await act(async () => view.unmount()); mounted = [];
+});
+
+test("candidate 11: StrictMode verifies an email token once without a page gate", async ctx => {
+  browser(ctx, "https://pages.example/verify-email?token=one-use&tenant_id=t1");
+  const value = client();
+  const response = deferred<any>();
+  const tokens: string[] = [];
+  ctx.mock.method(value, "verifyEmail", (token: string) => { tokens.push(token); return response.promise; });
+  let auth!: ReturnType<typeof useAuth>;
+  function Probe() { auth = useAuth(); return h(VerifyEmailPage, props(value)); }
+  await mount(h(StrictMode, null, tree(value, h(Probe), { screen: "verify-email" })));
+  assert.deepEqual(tokens, ["one-use"]);
+  assert.equal(auth.state.busy, true);
+  await act(async () => response.resolve({}));
+  assert.equal(auth.state.screen, "done");
+  assert.equal(auth.state.busy, false);
+  assert.deepEqual(tokens, ["one-use"]);
+});
+
+test("candidate 11: a page transition retains busy and discards the old submission result", async ctx => {
+  browser(ctx);
+  const value = client(), response = deferred<any>();
+  ctx.mock.method(value, "forgotPassword", () => response.promise);
+  let auth!: ReturnType<typeof useAuth>;
+  function Probe() { auth = useAuth(); return null; }
+  const view = await mount(tree(value, h(Probe), { screen: "forgot-password" }));
+  let pending!: Promise<unknown>;
+  await act(async () => { pending = auth.submit({ kind: "forgotPassword", identifier: "a@example.com" }); });
+  await act(async () => view.update(tree(value, h(Probe), { screen: "register" })));
+  assert.equal(auth.state.busy, true);
+  await act(async () => response.resolve({}));
+  assert.deepEqual(await pending, { status: "ignored" });
+  assert.equal(auth.state.busy, false);
+  assert.equal(auth.state.screen, null);
+  assert.equal(auth.state.error, null);
 });

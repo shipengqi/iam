@@ -37,5 +37,6 @@ const PUBLIC_TEXT_KEY: Record<PublicTextClass, MessageKey | null> = {
  * 落通用文案，账号状态差异在调用方不可观察。
  */
 export function failureKeyOf(code: string, intent: AuthIntent["kind"]): MessageKey {
+  if (code === "TENANT_NOT_FOUND" && intent === "login") return MESSAGE_KEYS.tenantNotFound;
   return PUBLIC_TEXT_KEY[publicTextClass(code)] ?? INTENT_FAILURE_KEY[intent];
 }

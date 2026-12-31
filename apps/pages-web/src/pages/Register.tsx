@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useAuth } from "@iam/sdk-react";
 import { Card } from "@iam/ui/card-view";
 import type { PublicTenantConfig } from "@iam/sdk-js";
@@ -24,7 +24,7 @@ function passwordStrength(password: string, policy: PublicTenantConfig["password
 
 export function RegisterPage({ client, config, navigate }: PageProps) {
   const { t } = useI18n();
-  const { submit, state, reset } = useAuth();
+  const { submit, state } = useAuth();
   const imageEnabled = config?.auth.captcha_image_enabled === true;
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
@@ -47,7 +47,6 @@ export function RegisterPage({ client, config, navigate }: PageProps) {
     }),
   });
 
-  useEffect(() => { reset(); }, [reset]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();

@@ -459,6 +459,10 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 
 `iamctl` 支持配置即代码：租户把品牌配置纳入自己仓库，GitOps 管理。
 
+`AuthTransaction` 在宿主启用租户发现时先按邮箱读取租户及其安全策略，再选择登录端点；同一邮箱的验证码续提复用发现结果，换邮箱重新发现，显式租户不被覆盖。事务固定本次认证的租户，后续 MFA、Passkey 与授权使用相同租户；运行配置重建客户端不能改变正在进行的认证。`mfa` 与 `mfaConfirm` 共用挑战归一化器，重签更新 token 与可用因子，受限目的不能降级；系统错误保留挑战供重试，挑战耗尽清除绑定视图。
+
+`IamProvider` 通过 `screen` 绑定宿主路由：外部页面切换清除视图并推进结果代次，模块发起的 MFA/邮箱验证续接保留已发布状态，同一页面重复绑定幂等。`reset()` 同样废弃旧结果，但在途提交结束前保持 `busy` 并拒绝重入；旧响应不能写入新页面或执行导航。托管页无需挂载重置或一次性 token 闸门，邮箱验证在 StrictMode 重复 effect 中仍只发起一次在途请求。
+
 > **实现状态（2026-12-11）**：上表是能力清单。Go SDK 已提供 `Authorizer`（gRPC）与 `HTTPIntrospector`（HTTP，调用 `POST /oauth2/authorize-check`）+ `Require` 中间件；JS SDK 不承担资源端判定。**不做本地 JWKS 验签**：本地验签会造成策略快照分叉、权限收回延迟，与 ADR-0004 冲突。旧 `/api/v1/introspect` 与 JS `introspect()` 已删除；RFC 7662 token 元数据端点为 `POST /oauth2/introspect`。跨模块集成测试用真实 handler + 决策器验证 wire 与拒绝语义。
 
 ---
@@ -532,7 +536,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 配置字段加密（OIDC 签名私钥、IdP 与 Webhook 凭据） | 已实现，外部部署待验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §1、§6.3 |
 | 邮件/短信通道 | 已实现，真实收件/DNS/退信/配额待验收 | [邮件验收清单](runbooks/email-delivery-acceptance.md)、[TODO P1-B](TODO.md) |
 | 浏览器认证导航通用错误页（授权/联邦/SAML/登出） | 已实现，外部验收待 | §4.2；公共 HTTP 层及 pages-web 错误态回归 |
-| 托管页与管理台前端 | 已实现，外部验收待 | §4.2～§4.3；控制台统一读取、写入与单对象草稿的本地回归覆盖取消、集合失效、对象切换、写响应应用及写入状态隔离；真实依赖全链路见 [TODO P1-B](TODO.md) |
+| 托管页与管理台前端 | 已实现，外部验收待 | §4.2～§4.3、§11；认证事务的租户连续性、MFA 重签和页面切换在途保护通过 SDK 与 React 本地回归；控制台统一读取、写入与单对象草稿的本地回归覆盖取消、集合失效、对象切换、写响应应用及写入状态隔离；真实依赖全链路见 [TODO P1-B](TODO.md) |
 | DPoP、device_code、token_exchange 等协议补齐 | 部分实现 / 未实现 | [TODO P1-A](TODO.md) |
 | Helm/K8s、gRPC mTLS、MySQL 业务 profile、多副本 HA | 未验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §4、[TODO P1-B](TODO.md) |
 

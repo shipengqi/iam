@@ -93,14 +93,14 @@ export async function normalizeVerification(
     if (RESTRICTED_CODES.has(code)) {
       const next = readChallenge({ needs_mfa: { ...details, purpose: "enroll" } }, challenge.origin, challenge);
       if (!next) throw error;
-      return { ok: false, challenge: next };
+      return { ok: false, challenge: next, code };
     }
     if (typeof details.mfa_token === "string" && details.mfa_token.length > 0) {
       const next = readChallenge({ needs_mfa: details }, challenge.origin, challenge);
       if (!next) throw error;
-      return { ok: false, challenge: next };
+      return { ok: false, challenge: next, code };
     }
-    if (code === "INVALID_MFA_CHALLENGE") return { ok: false };
+    if (code === "INVALID_MFA_CHALLENGE") return { ok: false, code };
     throw error; // 系统错误继续上抛，由状态机统一映射。
   }
 }
