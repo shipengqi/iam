@@ -25,20 +25,13 @@ type ABACPolicyInput struct {
 }
 
 // ABACService 负责 ABAC 策略的规范化、ID/时间戳生成与仓储调用；
-// 变更后的快照失效通过注入的 notifier 上抛，handler 不再直接持有仓储。
+// 仓储在同一事务提交策略、权威版本与审计/策略失效 outbox。
 type ABACService struct {
-	repo   repository.ABACPolicyRepository
-	notify func(tenantID string, policyIDs ...string)
+	repo repository.ABACPolicyRepository
 }
 
-func NewABACService(repo repository.ABACPolicyRepository, notifier func(string, ...string)) *ABACService {
-	return &ABACService{repo: repo, notify: notifier}
-}
-
-func (s *ABACService) changed(tenantID, policyID string) {
-	if s.notify != nil {
-		s.notify(tenantID, policyID)
-	}
+func NewABACService(repo repository.ABACPolicyRepository) *ABACService {
+	return &ABACService{repo: repo}
 }
 
 // Create 校验并规范化策略，生成 ID 与时间戳后落库。
@@ -69,7 +62,6 @@ func (s *ABACService) Create(ctx context.Context, in ABACPolicyInput) (*domain.A
 	if err := s.repo.Create(ctx, policy); err != nil {
 		return nil, err
 	}
-	s.changed(policy.TenantID, policy.ID)
 	return policy, nil
 }
 
@@ -96,7 +88,6 @@ func (s *ABACService) Update(ctx context.Context, id string, in ABACPolicyInput)
 	if err := s.repo.Update(ctx, policy); err != nil {
 		return nil, err
 	}
-	s.changed(policy.TenantID, policy.ID)
 	return policy, nil
 }
 
@@ -133,7 +124,6 @@ func (s *ABACService) Delete(ctx context.Context, id string) error {
 	if err := s.repo.Delete(ctx, policy.ID); err != nil {
 		return mapNotFound(err, "policy not found")
 	}
-	s.changed(policy.TenantID, policy.ID)
 	return nil
 }
 

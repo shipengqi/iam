@@ -16,12 +16,9 @@ import (
 
 func abacCtx() context.Context { return domain.WithTenant(context.Background(), "t_abac") }
 
-func TestABACCreateNormalizesAndNotifies(t *testing.T) {
+func TestABACCreateNormalizes(t *testing.T) {
 	repo := repository.NewMemoryABACPolicyStore()
-	var notifiedTenant, notifiedID string
-	svc := service.NewABACService(repo, func(tenantID string, ids ...string) {
-		notifiedTenant, notifiedID = tenantID, ids[0]
-	})
+	svc := service.NewABACService(repo)
 
 	enabled := true
 	policy, err := svc.Create(abacCtx(), service.ABACPolicyInput{
@@ -43,13 +40,10 @@ func TestABACCreateNormalizesAndNotifies(t *testing.T) {
 	if policy.CreatedAt.IsZero() || policy.UpdatedAt.IsZero() || policy.CreatedAt != policy.UpdatedAt {
 		t.Fatalf("timestamps must be set once: %+v", policy)
 	}
-	if notifiedTenant != "t_abac" || notifiedID != policy.ID {
-		t.Fatalf("notifier not called: tenant=%q id=%q", notifiedTenant, notifiedID)
-	}
 }
 
 func TestABACCreateDefaultsNameAndEnabled(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
 	policy, err := svc.Create(abacCtx(), service.ABACPolicyInput{
 		Effect: "deny", Resource: "/r", Action: "get",
 	})
@@ -65,7 +59,7 @@ func TestABACCreateDefaultsNameAndEnabled(t *testing.T) {
 }
 
 func TestABACCreateRejectsInvalidInput(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
 	cases := []service.ABACPolicyInput{
 		{Effect: "maybe", Resource: "/r", Action: "get"},
 		{Effect: "allow", Resource: " ", Action: "get"},
@@ -80,8 +74,8 @@ func TestABACCreateRejectsInvalidInput(t *testing.T) {
 	}
 }
 
-func TestABACUpdatePreservesIdentityAndNotifies(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
+func TestABACUpdatePreservesIdentity(t *testing.T) {
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
 	created, err := svc.Create(abacCtx(), service.ABACPolicyInput{Effect: "allow", Resource: "/r", Action: "get", Priority: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +99,7 @@ func TestABACUpdatePreservesIdentityAndNotifies(t *testing.T) {
 }
 
 func TestABACListRejectsOutOfRangePage(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
 	if _, _, err := svc.List(abacCtx(), "", 0, 201); err == nil {
 		t.Fatal("limit > 200 must be rejected")
 	}
@@ -115,7 +109,7 @@ func TestABACListRejectsOutOfRangePage(t *testing.T) {
 }
 
 func TestABACListFiltersBySearchAndPaginates(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
 	_, err := svc.Create(abacCtx(), service.ABACPolicyInput{Effect: "allow", Resource: "/orders", Action: "get", Name: "owner-get"})
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +140,7 @@ func TestABACListFiltersBySearchAndPaginates(t *testing.T) {
 
 func TestABACCreateRejectsInvalidConditionsBeforePersist(t *testing.T) {
 	repo := repository.NewMemoryABACPolicyStore()
-	svc := service.NewABACService(repo, nil)
+	svc := service.NewABACService(repo)
 	cases := []map[string]any{
 		{"attr": "user.department", "op": "matches", "value": "eng"},
 		{"attr": "user.department"},

@@ -158,7 +158,6 @@ func (p *SCIMProvisioner) ReplaceUser(ctx context.Context, id string, in UserRep
 
 	change := AccountChange{
 		Action: "user.update",
-		Event:  "updated",
 		WithinTx: func(txctx context.Context) error {
 			if in.UpdateExternalID {
 				if err := p.ensureUserExternalIDUnique(txctx, id, in.ExternalID); err != nil {

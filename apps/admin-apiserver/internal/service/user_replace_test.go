@@ -57,7 +57,7 @@ func (t *recordingTx) Within(ctx context.Context, fn func(context.Context) error
 	return nil
 }
 
-func newSCIMProvisioner(t *testing.T, tx ...service.TransactionRunner) (*service.SCIMProvisioner, *countingRepo, *reasonCapture, *capturingPublisher) {
+func newSCIMProvisioner(t *testing.T, tx ...service.TransactionRunner) (*service.SCIMProvisioner, *countingRepo, *reasonCapture) {
 	t.Helper()
 	repo := &countingRepo{MemoryUserRepository: repository.NewMemoryUserRepository()}
 	u := &domain.User{
@@ -68,23 +68,21 @@ func newSCIMProvisioner(t *testing.T, tx ...service.TransactionRunner) (*service
 		t.Fatal(err)
 	}
 	reasons := newReasonCapture()
-	publisher := &capturingPublisher{}
 	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{})
 	deps.Revocation = platformcred.New(reasons, platformcred.NewMemoryReporter(), time.Hour)
-	deps.Publisher = publisher
 	if len(tx) > 0 && tx[0] != nil {
 		deps.Transaction = tx[0]
 	}
 	userSvc := service.NewUserService(deps)
 	prov := userSvc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository())
-	return prov, repo, reasons, publisher
+	return prov, repo, reasons
 }
 
 func strPtr(s string) *string { return &s }
 
 func TestReplaceCommitsManyFieldsAsOneWrite(t *testing.T) {
 	tx := &recordingTx{}
-	prov, repo, reasons, publisher := newSCIMProvisioner(t, tx)
+	prov, repo, reasons := newSCIMProvisioner(t, tx)
 
 	got, err := prov.ReplaceUser(userCtx(), "u_1", service.UserReplaceInput{
 		Username: strPtr("new"), Email: strPtr("new@example.com"),
@@ -96,9 +94,6 @@ func TestReplaceCommitsManyFieldsAsOneWrite(t *testing.T) {
 	}
 	if repo.writes != 1 {
 		t.Fatalf("writes = %d, want 1 compound write", repo.writes)
-	}
-	if len(publisher.actions) != 1 || publisher.actions[0] != "updated" {
-		t.Fatalf("published events = %v, want one 'updated'", publisher.actions)
 	}
 	if len(reasons.reasons) != 1 || reasons.reasons[0] != service.ReasonEmailChanged {
 		t.Fatalf("revocation reasons = %v, want one email_changed", reasons.reasons)
@@ -115,7 +110,7 @@ func TestReplaceCommitsManyFieldsAsOneWrite(t *testing.T) {
 }
 
 func TestReplaceClearsVerificationWhenIdentifierChanges(t *testing.T) {
-	prov, repo, _, _ := newSCIMProvisioner(t, &recordingTx{})
+	prov, repo, _ := newSCIMProvisioner(t, &recordingTx{})
 	stored, err := repo.GetByID(userCtx(), "u_1")
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +142,7 @@ func TestReplaceClearsVerificationWhenIdentifierChanges(t *testing.T) {
 }
 
 func TestReplaceKeepsVerificationWhenIdentifierUnchanged(t *testing.T) {
-	prov, repo, _, _ := newSCIMProvisioner(t, &recordingTx{})
+	prov, repo, _ := newSCIMProvisioner(t, &recordingTx{})
 	stored, err := repo.GetByID(userCtx(), "u_1")
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +168,7 @@ func TestReplaceKeepsVerificationWhenIdentifierUnchanged(t *testing.T) {
 }
 
 func TestReplaceDependentRowFailurePropagates(t *testing.T) {
-	prov, repo, _, publisher := newSCIMProvisioner(t, &recordingTx{})
+	prov, repo, _ := newSCIMProvisioner(t, &recordingTx{})
 	failure := errors.New("extension row unavailable")
 	_, err := prov.ReplaceUser(userCtx(), "u_1", service.UserReplaceInput{
 		DisplayName: strPtr("changed"),
@@ -182,9 +177,6 @@ func TestReplaceDependentRowFailurePropagates(t *testing.T) {
 	if !errors.Is(err, failure) {
 		t.Fatalf("err = %v, want the dependent-row failure", err)
 	}
-	if len(publisher.actions) != 0 {
-		t.Fatalf("published after a failed commit: %v", publisher.actions)
-	}
 	if repo.writes != 1 {
 		t.Fatalf("writes = %d, want the account write to have been attempted", repo.writes)
 	}
@@ -192,7 +184,7 @@ func TestReplaceDependentRowFailurePropagates(t *testing.T) {
 
 func TestDeleteUserWithCommitsCleanupWithAccount(t *testing.T) {
 	tx := &recordingTx{}
-	prov, repo, _, publisher := newSCIMProvisioner(t, tx)
+	prov, repo, _ := newSCIMProvisioner(t, tx)
 	calls := []string{}
 	if err := prov.DeleteUserWith(userCtx(), "u_1", 0, func(context.Context) error {
 		calls = append(calls, "cleanup")
@@ -203,8 +195,8 @@ func TestDeleteUserWithCommitsCleanupWithAccount(t *testing.T) {
 	if want := []string{"cleanup"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("dependent calls = %v, want %v", calls, want)
 	}
-	if repo.writes != 1 || len(publisher.actions) != 1 || publisher.actions[0] != "deleted" {
-		t.Fatalf("writes=%d events=%v", repo.writes, publisher.actions)
+	if repo.writes != 1 {
+		t.Fatalf("writes=%d, want one delete", repo.writes)
 	}
 	if want := []string{"begin", "commit"}; !reflect.DeepEqual(tx.calls, want) {
 		t.Fatalf("transaction calls = %v, want %v", tx.calls, want)

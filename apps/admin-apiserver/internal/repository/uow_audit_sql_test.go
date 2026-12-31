@@ -61,9 +61,11 @@ func (d *auditFakeDriver) Open(string) (driver.Conn, error) {
 
 type auditFakeConn struct{ state *auditSQLState }
 
-func (c *auditFakeConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not implemented") }
-func (c *auditFakeConn) Close() error                        { return nil }
-func (c *auditFakeConn) Begin() (driver.Tx, error)           { return auditFakeTx{}, nil }
+func (c *auditFakeConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("not implemented")
+}
+func (c *auditFakeConn) Close() error              { return nil }
+func (c *auditFakeConn) Begin() (driver.Tx, error) { return auditFakeTx{}, nil }
 func (c *auditFakeConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
 	return auditFakeTx{}, nil
 }
@@ -120,7 +122,76 @@ func (c *auditFakeConn) QueryContext(_ context.Context, query string, _ []driver
 			}, nil
 		}
 	}
+	if strings.Contains(q, `from "abac_policies"`) {
+		return &auditSingleRow{
+			cols: []string{"id", "tenant_id", "name", "effect", "resource", "action", "condition_json", "enabled"},
+			vals: []driver.Value{"abac_1", "t_1", "Owner", "allow", "/orders", "get", "{}", true},
+		}, nil
+	}
+	if strings.Contains(q, `from "users"`) {
+		return &auditSingleRow{
+			cols: []string{"id", "tenant_id", "status", "version", "credential_version"},
+			vals: []driver.Value{"u_1", "t_1", "active", int64(1), int64(1)},
+		}, nil
+	}
 	return &auditEmptyRows{}, nil
+}
+
+func TestABACServiceWritesAuditAndPolicyOutboxWithoutBroker(t *testing.T) {
+	store, state := newAuditRecordingStore(t)
+	ctx := domain.WithUser(domain.WithTenant(context.Background(), "t_1"), "u_admin")
+	svc := service.NewABACService(repository.NewGormABACPolicyStore(store))
+	input := service.ABACPolicyInput{Effect: "allow", Resource: "/orders", Action: "get"}
+	if _, err := svc.Create(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Update(ctx, "abac_1", input); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, "abac_1"); err != nil {
+		t.Fatal(err)
+	}
+	if state.versionBumps != 3 || len(state.actions) != 6 || len(state.topics) != 6 {
+		t.Fatalf("bumps=%d actions=%v topics=%v, want three audit/policy pairs", state.versionBumps, state.actions, state.topics)
+	}
+	for i, action := range []string{"abac_policy.create", "abac_policy.update", "abac_policy.delete"} {
+		for j := 0; j < 2; j++ {
+			if state.actions[2*i+j] != action {
+				t.Fatalf("actions=%v, want paired %s", state.actions, action)
+			}
+		}
+		if state.topics[2*i] == state.topics[2*i+1] ||
+			(state.topics[2*i] != "audit" && state.topics[2*i] != "policy") ||
+			(state.topics[2*i+1] != "audit" && state.topics[2*i+1] != "policy") {
+			t.Fatalf("topics=%v, want one audit and one policy per write", state.topics)
+		}
+	}
+}
+
+func TestUserAccountWritesAuditOutboxWithoutBroker(t *testing.T) {
+	store, state := newAuditRecordingStore(t)
+	ctx := domain.WithUser(domain.WithTenant(context.Background(), "t_1"), "u_admin")
+	deps := testsupport.UserServiceDeps(repository.NewGormUserRepository(store), repository.NewGormOrgRepository(store), nil)
+	account := service.NewUserAccount(service.UserAccountDeps{
+		Repo: deps.Repo, Revocation: deps.Revocation, Clearer: deps.LockoutClearer, Transaction: deps.Transaction,
+	})
+	if _, err := account.Apply(ctx, "u_1", service.AccountChange{
+		Action: "user.suspended",
+		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
+			u.Status = domain.AccountSuspended
+			return false, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := account.Remove(ctx, "u_1"); err != nil {
+		t.Fatal(err)
+	}
+	if state.versionBumps != 0 || len(state.actions) != 2 || len(state.topics) != 2 ||
+		state.actions[0] != "user.suspended" || state.actions[1] != "user.delete" ||
+		state.topics[0] != "audit" || state.topics[1] != "audit" {
+		t.Fatalf("bumps=%d actions=%v topics=%v, want two audit facts without policy bump", state.versionBumps, state.actions, state.topics)
+	}
 }
 
 type auditSingleRow struct {

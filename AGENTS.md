@@ -88,7 +88,7 @@ cli ─────────────> platform
 
 ### 3.3 跨服务与数据流
 
-- **管理端写路径**：`console-web` → `admin-apiserver` HTTP → 同事务 `uow` 写 PostgreSQL 与 outbox → MQ → `worker` 消费。
+- **管理端写路径**：`console-web` → `admin-apiserver` HTTP → 同事务 `uow` 写 PostgreSQL 与 outbox → `worker` relay → MQ → 消费者。管理端不直连 broker；审计与策略失效只经事务 outbox 发布。
 - **管理端判定**：`admin-apiserver` → `auth-service` gRPC（`Authorize`、`ValidateToken`、`GetSession`、`ClearLockout`、`CheckUsers`、`RevokeUserTokens`），不保存策略真相。
 - **托管登录**：`pages-web` → `auth-service` HTTP（`/oauth2/*`、MFA、会话）→ PostgreSQL / Redis。
 - **第三方接入**：`demo-rp` → `@iam/sdk-js` → `auth-service` 授权码流程；资源端 → Go SDK → `POST /oauth2/authorize-check` 或 gRPC。

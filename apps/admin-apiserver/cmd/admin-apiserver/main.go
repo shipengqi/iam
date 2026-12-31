@@ -17,7 +17,6 @@ import (
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/seed"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -113,12 +112,6 @@ func run(logger *slog.Logger) error {
 	// 重试/熔断由连接级 interceptor 统一承担；调用方只持有它实际用到的 3 个 RPC。
 	authClient := authpb.NewAuthServiceClient(authConn)
 
-	queue, err := mq.Open(cfg.MQDriver)
-	if err != nil {
-		return fmt.Errorf("open queue (driver %s): %w", cfg.MQDriver, err)
-	}
-	defer queue.Close()
-
 	leakChecker, err := passwordleak.FromEnv()
 	if err != nil {
 		return fmt.Errorf("invalid password leak configuration: %w", err)
@@ -126,7 +119,7 @@ func run(logger *slog.Logger) error {
 
 	// 一个组合模块装配整个 graph：transport 不再持有仓储，也不再自行 new service。
 	app, err := adminapp.Build(adminapp.Infra{
-		Store: store, AuthClient: authClient, Queue: queue, LeakChecker: leakChecker,
+		Store: store, AuthClient: authClient, LeakChecker: leakChecker,
 		AuditCheckpointKey: cfg.AuditCheckpointKey,
 	})
 	if err != nil {

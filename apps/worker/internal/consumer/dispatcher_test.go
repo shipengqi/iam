@@ -492,7 +492,7 @@ func TestDispatchRejectsNonWebhookEventTypes(t *testing.T) {
 		}}},
 		Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0),
 	}
-	for _, eventType := range []string{mq.EventPolicyChanged, mq.EventUserChanged, mq.EventBrandingChanged, mq.EventJWKSRotated} {
+	for _, eventType := range []string{mq.EventPolicyChanged, "user.changed", "branding.changed", "jwks.rotated"} {
 		err := d.Handle(context.Background(), mq.Event{Type: eventType, TenantID: "t_1", Payload: json.RawMessage(`{}`)})
 		if err == nil {
 			t.Errorf("event %s: expected unsupported error", eventType)

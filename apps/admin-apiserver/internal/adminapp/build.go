@@ -27,7 +27,6 @@ import (
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/groupgrant"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
-	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
@@ -59,7 +58,6 @@ func (t storeTransaction) Within(ctx context.Context, fn func(context.Context) e
 type Infra struct {
 	Store       *db.Store
 	AuthClient  AuthClient
-	Queue       mq.Queue
 	LeakChecker domain.PasswordLeakChecker
 	// AuditCheckpointKey 是启动期已校验的解码密钥；空表示关闭签名检查点。
 	AuditCheckpointKey []byte
@@ -107,9 +105,6 @@ func Build(infra Infra) (*App, error) {
 	if infra.AuthClient == nil {
 		return nil, errors.New("adminapp: auth client is required")
 	}
-	if infra.Queue == nil {
-		return nil, errors.New("adminapp: queue is required")
-	}
 	store := infra.Store
 
 	userRepo := repository.NewGormUserRepository(store)
@@ -126,8 +121,6 @@ func Build(infra Infra) (*App, error) {
 		Repo: userRepo, OrgRepo: orgRepo, Policies: tenantSvc,
 		Verification:    authHost,
 		Revocation:      admincred.NewAccountRevoker(infra.AuthClient),
-		Publisher:       service.NewUserEventPublisher(infra.Queue),
-		Reporter:        service.SlogEventReporter{},
 		AssignmentScope: scopeResolver,
 		LockoutClearer:  authHost,
 		Transaction:     storeTransaction{store: store},
@@ -137,7 +130,7 @@ func Build(infra Infra) (*App, error) {
 	})
 
 	abacRepo := repository.NewGormABACPolicyStore(store)
-	abacSvc := service.NewABACService(abacRepo, nil)
+	abacSvc := service.NewABACService(abacRepo)
 	rbacRepo := repository.NewGormRBACRepository(store)
 	roleAuthority := service.NewRoleAuthority(rbacRepo, rbacRepo, rbacRepo, scopeResolver)
 	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo, scopeResolver, repository.NewGormRoleDelegationRepository(store))

@@ -40,10 +40,8 @@ Webhook 订阅只接受下表“支持”的事件；`*` 表示全部可投递�
 | `audit.logged` | UoW 审计事实、`notify.AuditPublisher` 登录审计，topic `audit` | worker 落审计行后按订阅 fanout；至少一次，按 `event_id` 收据去重，失败按投递台账重试 | 支持 |
 | `domain.changed` | UoW 业务事实（未提供显式审计载荷时），topic `audit` | worker 投影审计行后按订阅 fanout；去重与重试同上 | 支持 |
 | `webhook.deliver` | 管理端 `WebhookService.Test`，topic `webhook` | worker 按载荷 `webhook_id` 解析订阅后单播；仅用于测试投递 | 支持（显式测试） |
-| `policy.changed` | UoW 策略提示、管理端 `PolicyEventPublisher`，topic `policy` | auth-service 策略快照失效提示；worker 不订阅 | 不支持 |
-| `user.changed` | 管理端 `UserEventPublisher`，topic `user` | 当前无消费者；worker 不订阅 | 不支持 |
+| `policy.changed` | UoW 策略提示，topic `policy` | auth-service 策略快照失效提示；worker 不订阅 | 不支持 |
 | `notification.send` | `notify.Notifier` / 账号恢复流程，topic `notification` | worker 只发送邮件/短信；载荷含收件人与正文，不进入 Webhook fanout | 不支持 |
-| `branding.changed` / `jwks.rotated` | 无生产者与消费者 | 仅保留事件常量，不提供订阅 | 不支持 |
 
 历史订阅即使包含 `*` 或已下线事件，通知事件也不会被 fanout 到 Webhook；`notification.send` 等不可投递类型在 worker 中不会被当作成功消费或投递。
 

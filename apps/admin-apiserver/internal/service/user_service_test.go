@@ -15,17 +15,6 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
-type capturingPublisher struct {
-	actions []string
-	users   []string
-}
-
-func (p *capturingPublisher) PublishUserChanged(ctx context.Context, tenantID, userID, action string) error {
-	p.actions = append(p.actions, action)
-	p.users = append(p.users, userID)
-	return nil
-}
-
 type capturingLockoutClearer struct {
 	calls []string
 	err   error
@@ -38,9 +27,6 @@ func (c *capturingLockoutClearer) Clear(_ context.Context, tenantID, userID stri
 
 type userServiceOption func(*service.UserServiceDeps)
 
-func withPublisher(p service.EventPublisher) userServiceOption {
-	return func(deps *service.UserServiceDeps) { deps.Publisher = p }
-}
 func withClearer(c service.LockoutClearer) userServiceOption {
 	return func(deps *service.UserServiceDeps) { deps.LockoutClearer = c }
 }
@@ -49,9 +35,6 @@ func withRevocation(r platformcred.SubjectRevocation) userServiceOption {
 }
 func withVerification(v service.EmailVerificationRequester) userServiceOption {
 	return func(deps *service.UserServiceDeps) { deps.Verification = v }
-}
-func withReporter(r service.EventReporter) userServiceOption {
-	return func(deps *service.UserServiceDeps) { deps.Reporter = r }
 }
 
 // txMarkKey 标记「回调运行在事务内」：依赖写必须看到它，否则就是两次提交。
@@ -274,25 +257,18 @@ func TestSCIMDeleteUserRejectsStaleVersion(t *testing.T) {
 	}
 }
 
-func TestUserSetStatusAndUnlock(t *testing.T) {
-	pub := &capturingPublisher{}
-	svc, _, _ := newUserService(withPublisher(pub))
+func TestUserSetStatus(t *testing.T) {
+	svc, _, _ := newUserService()
 	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 
 	got, err := svc.SetStatus(userCtx(), u.ID, "suspended")
 	if err != nil || got.Status != "suspended" {
 		t.Fatalf("suspend failed: %+v %v", got, err)
 	}
-	if len(pub.actions) != 1 || pub.actions[0] != "suspended" {
-		t.Fatalf("event not published: %+v", pub)
-	}
 
 	got, err = svc.SetStatus(userCtx(), u.ID, "active")
 	if err != nil || got.Status != "active" {
 		t.Fatalf("activate failed: %+v %v", got, err)
-	}
-	if len(pub.actions) != 1 {
-		t.Fatal("activate should not publish event")
 	}
 
 	if _, err := svc.SetStatus(userCtx(), u.ID, "bogus"); err == nil {
@@ -339,8 +315,7 @@ func TestUserUnlockFailsClosedWhenLockoutClearFails(t *testing.T) {
 }
 
 func TestUserChangePassword(t *testing.T) {
-	pub := &capturingPublisher{}
-	svc, _, _ := newUserService(withPublisher(pub))
+	svc, _, _ := newUserService()
 	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 
 	if err := svc.ChangePassword(userCtx(), u.ID, "wrong", "NewStr0ng!Pass"); err == nil {
@@ -352,8 +327,9 @@ func TestUserChangePassword(t *testing.T) {
 	if err := svc.ChangePassword(userCtx(), u.ID, "Str0ng!Pass", "NewStr0ng!Pass"); err != nil {
 		t.Fatal(err)
 	}
-	if len(pub.actions) != 1 || pub.actions[0] != "password_changed" {
-		t.Fatalf("event = %+v", pub)
+	updated, err := svc.Get(userCtx(), u.ID)
+	if err != nil || !service.VerifyPassword("NewStr0ng!Pass", updated.PasswordHash) {
+		t.Fatalf("new password was not persisted: %v", err)
 	}
 }
 
@@ -452,8 +428,7 @@ func TestSCIMClearIdentifiersClearsVerifiedState(t *testing.T) {
 }
 
 func TestUserDelete(t *testing.T) {
-	pub := &capturingPublisher{}
-	svc, ur, _ := newUserService(withPublisher(pub))
+	svc, ur, _ := newUserService()
 	u, _ := svc.Create(userCtx(), service.UserCreateInput{Phone: "13800000001", Password: "Str0ng!Pass"})
 
 	if err := svc.Delete(userCtx(), u.ID); err != nil {
@@ -461,9 +436,6 @@ func TestUserDelete(t *testing.T) {
 	}
 	if _, err := ur.GetByID(userCtx(), u.ID); err != repository.ErrNotFound {
 		t.Fatal("deleted user should not be found")
-	}
-	if len(pub.actions) != 1 || pub.actions[0] != "deleted" {
-		t.Fatalf("event = %+v", pub)
 	}
 }
 

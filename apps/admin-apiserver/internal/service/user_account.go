@@ -20,8 +20,6 @@ type AccountChange struct {
 	Action string
 	// Revoke is the account-scope invalidation reason. Empty means no revocation.
 	Revoke platformcred.Reason
-	// Event is the UserChanged event action. Empty means no event.
-	Event string
 	// Prepare validates and applies the intended edit to the loaded account.
 	// Returning true means a no-op: no write, no event, no version bump.
 	Prepare func(context.Context, *domain.User) (bool, error)
@@ -46,12 +44,10 @@ type TransactionRunner interface {
 
 // UserAccount is the write module for a shared User Account. Every mutating
 // path crosses this one interface, so revocation, versioning, auditing and
-// event publication keep the same order no matter which endpoint called it.
+// transactional outbox keep the same order no matter which endpoint called it.
 type UserAccount struct {
 	repo       repository.UserRepository
 	revocation platformcred.SubjectRevocation
-	publisher  EventPublisher
-	reporter   EventReporter
 	clearer    LockoutClearer
 	tx         TransactionRunner
 }
@@ -60,22 +56,18 @@ type UserAccount struct {
 // Every adapter is required: a missing one is a composition error, never a
 // request-time downgrade that pretends the side effect happened.
 type UserAccountDeps struct {
-	Repo       repository.UserRepository
-	Revocation platformcred.SubjectRevocation
-	Publisher  EventPublisher
-	Reporter   EventReporter
-	Clearer    LockoutClearer
+	Repo        repository.UserRepository
+	Revocation  platformcred.SubjectRevocation
+	Clearer     LockoutClearer
 	Transaction TransactionRunner
 }
 
 func NewUserAccount(deps UserAccountDeps) *UserAccount {
-	if deps.Repo == nil || deps.Revocation == nil || deps.Publisher == nil ||
-		deps.Reporter == nil || deps.Clearer == nil || deps.Transaction == nil {
+	if deps.Repo == nil || deps.Revocation == nil || deps.Clearer == nil || deps.Transaction == nil {
 		panic("service: incomplete UserAccount dependencies")
 	}
 	return &UserAccount{
-		repo: deps.Repo, revocation: deps.Revocation, publisher: deps.Publisher,
-		reporter: deps.Reporter, clearer: deps.Clearer, tx: deps.Transaction,
+		repo: deps.Repo, revocation: deps.Revocation, clearer: deps.Clearer, tx: deps.Transaction,
 	}
 }
 
@@ -123,7 +115,6 @@ func (a *UserAccount) Apply(ctx context.Context, id string, change AccountChange
 	if err := a.commit(ctx, commit); err != nil {
 		return nil, err
 	}
-	a.publish(ctx, u, change.Event)
 	if change.AfterWrite != nil {
 		if err := change.AfterWrite(ctx, u); err != nil {
 			var apiErr *response.APIError
@@ -143,7 +134,7 @@ func (a *UserAccount) commit(ctx context.Context, fn func(context.Context) error
 	return a.tx.Within(ctx, fn)
 }
 
-// Remove owns the account-deletion lifecycle: revoke, soft-delete, publish.
+// Remove owns the account-deletion lifecycle: revoke, soft-delete with audit outbox.
 func (a *UserAccount) Remove(ctx context.Context, id string) error {
 	return a.RemoveWith(ctx, id, nil)
 }
@@ -181,7 +172,6 @@ func (a *UserAccount) RemoveWithVersion(ctx context.Context, id string, expected
 	if err := a.commit(ctx, commit); err != nil {
 		return versionAwareError(err)
 	}
-	a.publish(ctx, u, "deleted")
 	return nil
 }
 
@@ -216,13 +206,4 @@ func (a *UserAccount) Revoke(ctx context.Context, u *domain.User, reason platfor
 // a successful unlock.
 func (a *UserAccount) ClearLockout(ctx context.Context, u *domain.User) error {
 	return a.clearer.Clear(ctx, u.TenantID, u.ID)
-}
-
-func (a *UserAccount) publish(ctx context.Context, u *domain.User, action string) {
-	if action == "" {
-		return
-	}
-	if err := a.publisher.PublishUserChanged(ctx, u.TenantID, u.ID, action); err != nil {
-		a.reporter.Degraded(ctx, u.TenantID, u.ID, action, err)
-	}
 }

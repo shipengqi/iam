@@ -229,7 +229,7 @@ func TestDelegationServiceMapsNotFoundTo404(t *testing.T) {
 // --- ABAC ---
 
 func TestABACServiceMapsNotFoundTo404(t *testing.T) {
-	svc := service.NewABACService(repository.NewMemoryABACPolicyStore(), nil)
+	svc := service.NewABACService(repository.NewMemoryABACPolicyStore())
 	ctx := abacCtx()
 	if _, err := svc.Get(ctx, "missing"); err == nil {
 		t.Fatal("Get must fail")

@@ -25,6 +25,16 @@ func TestAdminLoadConfigUsesSharedDefaults(t *testing.T) {
 	}
 }
 
+func TestAdminLoadConfigIgnoresBrokerConfiguration(t *testing.T) {
+	t.Setenv("IDP_ENCRYPTION_KEY", testIDPKey)
+	t.Setenv("MQ_DRIVER", "unsupported-driver")
+	t.Setenv("RABBITMQ_URL", "invalid-url")
+	t.Setenv("KAFKA_BROKERS", "unreachable:1")
+	if _, err := LoadConfig(); err != nil {
+		t.Fatalf("broker configuration must not affect admin startup: %v", err)
+	}
+}
+
 func TestAdminLoadConfigRejectsMalformedResilienceValues(t *testing.T) {
 	t.Setenv("IDP_ENCRYPTION_KEY", testIDPKey)
 	t.Setenv("AUTH_GRPC_RETRY_MAX", "abc")

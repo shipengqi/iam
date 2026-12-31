@@ -97,7 +97,7 @@
 | 服务 | 职责 | 扩展 |
 |---|---|---|
 | `auth-service` | OIDC 端点、登录注册、SSO Session、Token 签发、验证码/密码校验、**认证与资源鉴权（Authorize）**、策略执行 | 无持久状态（策略快照可重建），HPA 按 QPS 扩；所有 app 的鉴权入口 |
-| `admin-apiserver` | 租户/组织/用户/角色/应用/品牌/审计 CRUD；策略变更后广播失效事件 | 低频，少量副本；**不做资源鉴权判定**，经 gRPC 委托 auth-service |
+| `admin-apiserver` | 租户/组织/用户/角色/应用/品牌/审计 CRUD；同事务记录审计与策略失效 outbox，由 worker relay 发布 | 低频，少量副本；**不做资源鉴权判定**，经 gRPC 委托 auth-service |
 | `worker` | 审计落库、短信邮件、Webhook、缓存失效广播 | 按队列长度扩 |
 
 不拆独立 user-service：用户域被 auth 与 admin 共用，拆开引入跨服务事务。采用 monorepo 共享 `packages/go/domain`，运行时隔离。
@@ -340,7 +340,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 
 **当前实现与缺口**：
 
-同事务 outbox、worker relay、幂等消费、临时提示队列及审计链头事务见 [ADR-0011](adr/0011-transactional-events-and-authoritative-policy.md)。MQ 用于传播及任务交付，不承担即时收回的唯一真相；实现见 [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md) / [F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md) 契约，真实 broker 故障验收仍属 [TODO P1-B](TODO.md)。
+管理端不直连 broker；审计与策略失效经事务 outbox 交给 worker relay 发布。同事务 outbox、worker relay、幂等消费、临时提示队列及审计链头事务见 [ADR-0011](adr/0011-transactional-events-and-authoritative-policy.md)。MQ 用于传播及任务交付，不承担即时收回的唯一真相；实现见 [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md) / [F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md) 契约，真实 broker 故障验收仍属 [TODO P1-B](TODO.md)。
 
 - auth-service 的 `internal/policysnapshot` 与 `rbac.Enforcer` 集中处理策略，快照按租户版本对账并在失效时重载；判定路径每次确认权威 `policy_version`。
 - admin-apiserver 经 gRPC 委托 auth-service 判定，自身不保存策略真相；数据范围、目标租户与成员投影按 D1/D2 契约执行。
@@ -512,6 +512,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | RBAC（组织维度、deny 优先、SoD、组→角色、受控委派） | 已验收 | [ADR-0003](adr/0003-controlled-role-delegation.md)、[ADR-0012](adr/0012-group-role-bindings.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md) |
 | 独立平台管理域与跨租户目标 | 已实现，外部部署待验收 | [ADR-0002](adr/0002-independent-platform-administration.md) |
 | 数据范围、完整成员视图与成员分配模块 | 已实现，外部验收待 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[ADR-0001](adr/0001-separate-account-and-organization-membership.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)；成员服务统一列表/详情/导出的锁定状态投影与成员关系读写，分配事务复核当前权限，`authhost` 统一远端锁定状态、解锁与邮箱验证适配；全路由、真库与跨服务验收见 [TODO P1-B](TODO.md) |
+| 管理端事务事件接线 | 已实现，外部验收待 | [ADR-0011](adr/0011-transactional-events-and-authoritative-policy.md)、[G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md)、§6.3；管理端启动不依赖 broker，审计与策略失效统一经事务 outbox；本地装配与事务回归覆盖，真实部署见 [TODO P1-B](TODO.md) |
 | 事件 outbox、审计链、通知与 Webhook | 已实现，真实 broker/HA 待验收 | [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md)、[F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（Webhook 仅开放可投递事件矩阵；租户锁按需获取与投递收据行锁见 §6.3） |
 | 审计链校验与检查点导出 | 已实现，多租户/大链路压测待 | [F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（管理端单遍全链校验并显式区分链头/检查点；导出按已签名检查点增量校验且 fail-closed；worker 按租户独立超时；篡改/截断/并发追加/检查点不可用回归与 `R20_PERF_TEST` 压测入口） |
 | 运营状态保留与清理 | 已实现，真实 PG/MySQL 大批量清理验收待 | [F2 §4](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（worker 按保留期分批删除已发布且无未完成投递的 outbox、终态投递记录、已完成消费收据与操作回执；未完成投递及其原始事件/收据受保护；保留期即幂等/重放窗口，审计事实不清理；`000042` 清理索引与 `R22_PERF_TEST` 真库压测入口） |

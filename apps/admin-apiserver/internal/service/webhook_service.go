@@ -92,7 +92,7 @@ type webhookTestDelivery struct {
 
 // allowedEventTypes 是订阅事件的白名单：只包含 worker 通用 fanout 实际投递的
 // 审计/业务事件与显式测试投递。policy.changed 只供 auth-service 策略提示，
-// user.changed 没有消费者，branding.changed/jwks.rotated 没有生产者，
+// user.changed、branding.changed、jwks.rotated 不属于支持的事件类型，
 // notification.send 只发送邮件/短信且含敏感正文，均不向 Webhook 开放。
 // 事件矩阵见 docs/contracts/F2-DELIVERY-RECEIPT-CONTRACT.md §3。
 var allowedEventTypes = map[string]bool{

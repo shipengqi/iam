@@ -201,14 +201,6 @@ func (m *MemberStore) ReplaceMemberships(ctx context.Context, scope datascope.Sc
 // The remaining adapters are deliberately tiny: they satisfy the real ports
 // so the whole graph is constructible, while tests that care about a side
 // effect inject their own capturing adapter through the deps value.
-type NoopPublisher struct{}
-
-func (NoopPublisher) PublishUserChanged(context.Context, string, string, string) error { return nil }
-
-type NoopReporter struct{}
-
-func (NoopReporter) Degraded(context.Context, string, string, string, error) {}
-
 type NoopClearer struct{}
 
 func (NoopClearer) Clear(context.Context, string, string) error { return nil }
@@ -288,9 +280,8 @@ func (NoopDelegationCatalog) Revoke(context.Context, string) error {
 func UserServiceDeps(repo repository.UserRepository, orgRepo repository.OrgRepository, policies service.TenantConfigReader) service.UserServiceDeps {
 	return service.UserServiceDeps{
 		Repo: repo, OrgRepo: orgRepo, Policies: policies,
-		Verification: NoopVerification{},
-		Revocation:   platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
-		Publisher:    NoopPublisher{}, Reporter: NoopReporter{},
+		Verification:    NoopVerification{},
+		Revocation:      platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
 		AssignmentScope: TenantWideScope{},
 		LockoutClearer:  NoopClearer{}, Transaction: NoopTransaction{},
 		Recorder: NoopUOW{},
@@ -304,7 +295,7 @@ func RouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
 	return handler.RouterDeps{
 		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc,
 		MemberSvc:    service.NewMemberService(members, TenantWideScope{}, NoopLockouts{}),
-		ABACSvc:      service.NewABACService(nil, nil),
+		ABACSvc:      service.NewABACService(nil),
 		RBACAdminSvc: service.NewRBACAdminService(nil, repository.NewMemoryUserRepository(), repository.NewMemoryOrgRepository(), TenantWideScope{}, NoopDelegationCatalog{}),
 		GroupGrantSvc: func() *service.GroupGrantService {
 			repo := repository.NewMemoryGroupGrantRepository()

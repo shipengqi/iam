@@ -20,7 +20,6 @@ type Config struct {
 	DBDriver string
 	DBDSN    string
 	SeedFile string
-	MQDriver string
 
 	// AuditCheckpointKey 是已解码并校验过最小长度的 HMAC 密钥；空表示关闭签名检查点。
 	AuditCheckpointKey []byte
@@ -44,7 +43,6 @@ func LoadConfig() (Config, error) {
 	cfg.DBDriver = configenv.String("DB_DRIVER", configenv.DefaultDBDriver)
 	cfg.DBDSN = configenv.String("DB_DSN", configenv.DefaultDBDSN)
 	cfg.SeedFile = os.Getenv("IAM_SEED_FILE")
-	cfg.MQDriver = configenv.String("MQ_DRIVER", configenv.DefaultMQDriver)
 	// IdP / Webhook 凭据经 secret 包加密落库；缺少密钥时不写明文，启动即失败。
 	if err := secret.Configure(configenv.String("APP_ENV", "prod")); err != nil {
 		return Config{}, fmt.Errorf("admin config: %w", err)

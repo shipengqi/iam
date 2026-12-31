@@ -64,8 +64,6 @@ type UserServiceDeps struct {
 	Policies        TenantConfigReader
 	Verification    EmailVerificationRequester
 	Revocation      platformcred.SubjectRevocation
-	Publisher       EventPublisher
-	Reporter        EventReporter
 	AssignmentScope ScopeResolver
 	LockoutClearer  LockoutClearer
 	Transaction     TransactionRunner
@@ -78,26 +76,6 @@ type UserServiceDeps struct {
 // admin 侧 users.failed_count / locked_until 只是展示字段，不清这里就不算解锁。
 type LockoutClearer interface {
 	Clear(ctx context.Context, tenantID, userID string) error
-}
-
-// EventPublisher 用于发布用户变更事件（停用/删除/改绑时通知各实例清会话）。
-type EventPublisher interface {
-	PublishUserChanged(ctx context.Context, tenantID, userID string, action string) error
-}
-
-// EventReporter 记录「非关键步骤」——事件投递——的失败。
-// 与 credentialrevocation.Reporter 同形：写库已提交，投递失败不能回滚，
-// 因此不向上抛错，但必须留痕，禁止 `_ =` 静默吞掉。
-type EventReporter interface {
-	Degraded(ctx context.Context, tenantID, userID, action string, err error)
-}
-
-// SlogEventReporter 是默认 Reporter：结构化日志告警，供运维按 user/action 定位。
-type SlogEventReporter struct{}
-
-func (SlogEventReporter) Degraded(_ context.Context, tenantID, userID, action string, err error) {
-	slog.Warn("publish user changed event failed",
-		"error", err, "tenant", tenantID, "user", userID, "action", action)
 }
 
 func defaultLeakChecker(checker domain.PasswordLeakChecker) domain.PasswordLeakChecker {
@@ -129,8 +107,8 @@ func NewUserService(deps UserServiceDeps) *UserService {
 		leakChecker:     defaultLeakChecker(deps.LeakChecker),
 		passwordHistory: defaultPasswordHistory(deps.PasswordHistory),
 		account: NewUserAccount(UserAccountDeps{
-			Repo: deps.Repo, Revocation: deps.Revocation, Publisher: deps.Publisher,
-			Reporter: deps.Reporter, Clearer: deps.LockoutClearer, Transaction: deps.Transaction,
+			Repo: deps.Repo, Revocation: deps.Revocation,
+			Clearer: deps.LockoutClearer, Transaction: deps.Transaction,
 		}),
 	}
 }
@@ -419,7 +397,7 @@ func (s *UserService) Update(ctx context.Context, id string, in UserUpdateInput)
 	})
 }
 
-// SetStatus 启用/停用用户；停用时发布事件使各实例撤销其会话。
+// SetStatus 启用/停用用户；停用时经 auth-service 权威撤销账号凭据。
 func (s *UserService) SetStatus(ctx context.Context, id, status string) (*domain.User, error) {
 	if status != domain.AccountActive && status != domain.AccountSuspended {
 		return nil, response.NewAPIError(response.CodeValidation, "invalid status", nil)
@@ -437,7 +415,6 @@ func (s *UserService) SetStatus(ctx context.Context, id, status string) (*domain
 	if status == "suspended" {
 		change.Action = "user.suspended"
 		change.Revoke = platformcred.ReasonDisabled
-		change.Event = "suspended"
 	}
 	return s.account.Apply(ctx, id, change)
 }
@@ -484,7 +461,6 @@ func (s *UserService) ChangePassword(ctx context.Context, id, oldPassword, newPa
 	_, err := s.account.Apply(ctx, id, AccountChange{
 		Action: "user.password_changed",
 		Revoke: platformcred.ReasonPasswordChanged,
-		Event:  "password_changed",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
 			if !VerifyPassword(oldPassword, u.PasswordHash) {
 				return false, response.NewAPIError(response.CodeValidation, "old password is incorrect", nil)
@@ -523,7 +499,6 @@ func (s *UserService) ResetPassword(ctx context.Context, id, newPassword string)
 	_, err := s.account.Apply(ctx, id, AccountChange{
 		Action: "user.password_reset",
 		Revoke: platformcred.ReasonPasswordReset,
-		Event:  "password_reset",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
 			count, err := s.validatePassword(ctx, newPassword)
 			if err != nil {
@@ -567,7 +542,6 @@ func (s *UserService) BindPhone(ctx context.Context, id, phone string) (*domain.
 	return s.account.Apply(ctx, id, AccountChange{
 		Action: "user.phone_changed",
 		Revoke: ReasonPhoneChanged,
-		Event:  "phone_changed",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
 			if u.Phone == phone {
 				return true, nil
@@ -598,7 +572,6 @@ func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.
 	return s.account.Apply(ctx, id, AccountChange{
 		Action: "user.email_changed",
 		Revoke: ReasonEmailChanged,
-		Event:  "email_changed",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
 			if u.Email == email {
 				return true, nil

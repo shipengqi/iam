@@ -44,15 +44,6 @@ func (r *orderRevocation) Revoke(_ context.Context, _ platformcred.Scope) error 
 	return r.err
 }
 
-type orderPublisher struct {
-	calls *[]string
-}
-
-func (p *orderPublisher) PublishUserChanged(_ context.Context, _, _ string, _ string) error {
-	*p.calls = append(*p.calls, "publish")
-	return nil
-}
-
 type orderClearer struct {
 	calls *[]string
 }
@@ -76,34 +67,18 @@ func newUserAccount(t *testing.T, clearer ...service.LockoutClearer) (*service.U
 	}
 	account := service.NewUserAccount(service.UserAccountDeps{
 		Repo: repo, Revocation: &orderRevocation{calls: calls},
-		Publisher: &orderPublisher{calls: calls}, Reporter: testsupport.NoopReporter{},
 		Clearer: clear, Transaction: testsupport.NoopTransaction{},
 	})
 	return account, repo, calls
 }
 
-func TestMissingEventPublisherFailsAtConstruction(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("missing event publisher must be a composition error")
-		}
-	}()
-	repo := repository.NewMemoryUserRepository()
-	_ = service.NewUserAccount(service.UserAccountDeps{
-		Repo: repo, Revocation: platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
-		Reporter: testsupport.NoopReporter{}, Clearer: testsupport.NoopClearer{},
-		Transaction: testsupport.NoopTransaction{},
-	})
-}
-
-func TestUserAccountApplyOrdersRevokeWritePublish(t *testing.T) {
+func TestUserAccountApplyOrdersRevokeWrite(t *testing.T) {
 	account, repo, calls := newUserAccount(t)
 	actions := &[]string{}
 	repo.actions = actions
 	got, err := account.Apply(userCtx(), "u_1", service.AccountChange{
 		Action: "user.suspended",
 		Revoke: platformcred.ReasonDisabled,
-		Event:  "suspended",
 		Prepare: func(_ context.Context, u *domain.User) (bool, error) {
 			u.Status = domain.AccountSuspended
 			return false, nil
@@ -112,7 +87,7 @@ func TestUserAccountApplyOrdersRevokeWritePublish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"revoke", "write", "publish"}
+	want := []string{"revoke", "write"}
 	if !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("calls = %v, want %v", *calls, want)
 	}
@@ -137,14 +112,12 @@ func TestUserAccountRevocationFailureLeavesAccountUntouched(t *testing.T) {
 	}
 	account := service.NewUserAccount(service.UserAccountDeps{
 		Repo: repo, Revocation: &orderRevocation{calls: calls, err: errors.New("revocation unavailable")},
-		Publisher: &orderPublisher{calls: calls}, Reporter: testsupport.NoopReporter{},
 		Clearer: testsupport.NoopClearer{}, Transaction: testsupport.NoopTransaction{},
 	})
 
 	_, err := account.Apply(userCtx(), "u_1", service.AccountChange{
 		Action: "user.suspended",
 		Revoke: platformcred.ReasonDisabled,
-		Event:  "suspended",
 		Prepare: func(_ context.Context, a *domain.User) (bool, error) {
 			a.Status = domain.AccountSuspended
 			return false, nil
@@ -162,12 +135,11 @@ func TestUserAccountRevocationFailureLeavesAccountUntouched(t *testing.T) {
 	}
 }
 
-func TestUserAccountNoOpSkipsWriteAndEvent(t *testing.T) {
+func TestUserAccountNoOpSkipsRevocationAndWrite(t *testing.T) {
 	account, repo, calls := newUserAccount(t)
 	got, err := account.Apply(userCtx(), "u_1", service.AccountChange{
 		Action: "user.phone_changed",
 		Revoke: "phone_changed",
-		Event:  "phone_changed",
 		Prepare: func(context.Context, *domain.User) (bool, error) {
 			return true, nil
 		},
@@ -187,12 +159,12 @@ func TestUserAccountNoOpSkipsWriteAndEvent(t *testing.T) {
 	}
 }
 
-func TestUserAccountRemoveOrdersRevokeWritePublish(t *testing.T) {
+func TestUserAccountRemoveOrdersRevokeWrite(t *testing.T) {
 	account, _, calls := newUserAccount(t)
 	if err := account.Remove(userCtx(), "u_1"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"revoke", "write", "publish"}; !reflect.DeepEqual(*calls, want) {
+	if want := []string{"revoke", "write"}; !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("calls = %v, want %v", *calls, want)
 	}
 }
@@ -206,7 +178,6 @@ func TestMissingLockoutClearerFailsAtConstruction(t *testing.T) {
 	repo := repository.NewMemoryUserRepository()
 	_ = service.NewUserAccount(service.UserAccountDeps{
 		Repo: repo, Revocation: platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
-		Publisher: testsupport.NoopPublisher{}, Reporter: testsupport.NoopReporter{},
 		Transaction: testsupport.NoopTransaction{},
 	})
 }

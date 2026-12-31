@@ -26,6 +26,13 @@ func TestB3RepositoryWritesCannotCommitWithoutEvent(t *testing.T) {
 	if err := rbac.CreateRole(ctx, &role); err != nil {
 		t.Fatal(err)
 	}
+	abac := service.NewABACService(repository.NewGormABACPolicyStore(store))
+	policy, err := abac.Create(ctx, service.ABACPolicyInput{
+		Name: "Original", Effect: "allow", Resource: "/orders", Action: "get",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var before domain.Tenant
 	if err := gdb.First(&before, "id = ?", tid).Error; err != nil {
 		t.Fatal(err)
@@ -39,6 +46,27 @@ func TestB3RepositoryWritesCannotCommitWithoutEvent(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() { gdb.Callback().Create().Remove("b3-event-failure") })
+	if _, err := abac.Create(ctx, service.ABACPolicyInput{
+		Name: "Uncommitted", Effect: "deny", Resource: "/orders", Action: "get",
+	}); !errors.Is(err, injected) {
+		t.Fatalf("ABAC create result %v", err)
+	}
+	if _, err := abac.Update(ctx, policy.ID, service.ABACPolicyInput{
+		Name: "Uncommitted", Effect: "deny", Resource: "/orders", Action: "get",
+	}); !errors.Is(err, injected) {
+		t.Fatalf("ABAC update result %v", err)
+	}
+	if err := abac.Delete(ctx, policy.ID); !errors.Is(err, injected) {
+		t.Fatalf("ABAC delete result %v", err)
+	}
+	currentPolicy, err := abac.Get(ctx, policy.ID)
+	if err != nil || currentPolicy.Name != "Original" || currentPolicy.Effect != "allow" {
+		t.Fatalf("ABAC write committed without outbox: policy=%+v err=%v", currentPolicy, err)
+	}
+	policies, total, err := abac.List(ctx, "", 0, 50)
+	if err != nil || total != 1 || len(policies) != 1 {
+		t.Fatalf("ABAC create survived outbox failure: total=%d policies=%v err=%v", total, policies, err)
+	}
 	if err := rbac.DeleteRole(ctx, "r"); !errors.Is(err, injected) {
 		t.Fatalf("delete result %v", err)
 	}
@@ -66,6 +94,12 @@ func TestB3RepositoryWritesCannotCommitWithoutEvent(t *testing.T) {
 	current, err := users.GetByID(ctx, uid)
 	if err != nil || current.CredentialVersion != cv || current.PasswordHash == "new-password-hash" {
 		t.Fatal("credential half-commit")
+	}
+	if err := users.Delete(ctx, uid); !errors.Is(err, injected) {
+		t.Fatalf("user delete result %v", err)
+	}
+	if _, err := users.GetByID(ctx, uid); err != nil {
+		t.Fatalf("user deleted before event persisted: %v", err)
 	}
 	tenants := repository.NewGormTenantRepository(store)
 	before.Status = domain.AccountSuspended

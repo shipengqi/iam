@@ -2,10 +2,11 @@ package adminapp
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"github.com/iam-platform/iam/packages/go/platform/mq"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
 )
@@ -38,9 +39,30 @@ func TestBuildRejectsMissingDependencies(t *testing.T) {
 	if _, err := Build(Infra{Store: &db.Store{}}); err == nil {
 		t.Fatal("Build accepted a missing auth client")
 	}
-	queue := mq.NewMemoryQueue(1)
-	defer queue.Close()
-	if _, err := Build(Infra{Store: &db.Store{}, AuthClient: &noopAuthClient{}, Queue: nil}); err == nil {
-		t.Fatal("Build accepted a missing queue")
+}
+
+func TestBuildServesAndShutsDownWithoutBroker(t *testing.T) {
+	t.Setenv("MQ_DRIVER", "rabbitmq")
+	t.Setenv("RABBITMQ_URL", "amqp://127.0.0.1:1")
+	app, err := Build(Infra{Store: &db.Store{}, AuthClient: &noopAuthClient{}})
+	if err != nil {
+		t.Fatalf("build without broker: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+	if !app.Ready() {
+		t.Fatal("app is not ready")
+	}
+	w := httptest.NewRecorder()
+	app.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("readyz status = %d, want 200", w.Code)
+	}
+	if err := app.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	app.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if app.Ready() || w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("shutdown readiness = %v, status = %d", app.Ready(), w.Code)
 	}
 }
