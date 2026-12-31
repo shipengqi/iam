@@ -81,7 +81,7 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 			httpsurface.Fail(c, err)
 			return
 		}
-		session, sErr := r.sessions.Get(ctx, tenantID, cookie.Value)
+		session, sErr := r.coordinator.Session(ctx, tenantID, cookie.Value)
 		if errors.Is(sErr, sso.ErrNoSession) || sErr == nil && session == nil {
 			httpsurface.Fail(c, response.NewAPIError(response.CodeValidation, "current SSO session is no longer valid", nil))
 			return
@@ -98,7 +98,7 @@ func (r *OIDCRouter) endSession(c *gin.Context) {
 	// 有 id_token_hint 时身份域来自已验证 token，Cookie 是否属于同一会话要单独判定。
 	if hint != "" {
 		if cookie, cookieErr := req.Cookie(sessionissue.CookieName); cookieErr == nil && cookie.Value != "" {
-			if sess, sErr := r.sessions.Get(ctx, claims.TenantID, cookie.Value); sErr == nil && sess != nil {
+			if sess, sErr := r.coordinator.Session(ctx, claims.TenantID, cookie.Value); sErr == nil && sess != nil {
 				cookieSessionHandle = sess.Handle
 			}
 		}

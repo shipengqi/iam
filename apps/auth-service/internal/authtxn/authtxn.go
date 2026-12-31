@@ -15,6 +15,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"net/url"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
@@ -63,8 +64,13 @@ func (b Binding) Empty() bool {
 
 // Transaction 是一次已完成认证与一个授权请求的绑定。
 type Transaction struct {
-	Subject authn.Context `json:"subject"`
-	Binding Binding       `json:"binding"`
+	Subject      authn.Context `json:"subject"`
+	Binding      Binding       `json:"binding"`
+	Requirements url.Values    `json:"requirements,omitempty"`
+	Fresh        bool          `json:"fresh,omitempty"`
+	// ConsentPause distinguishes a paused consent request from fresh login evidence.
+	ConsentPause  bool   `json:"consent_pause,omitempty"`
+	SessionHandle string `json:"session_handle,omitempty"`
 }
 
 // Store 是事务存储的唯一 seam。

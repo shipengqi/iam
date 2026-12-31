@@ -107,6 +107,8 @@
 ```
 internal/
 ├── handler/       # HTTP 层：认证端点 + OIDC Provider + 联邦回调 + introspect
+├── oauthauthorization/ # PAR、认证保证复核、同意暂停/续接、scope 收窄与授权码交付
+├── sessionlogout/ # 本地撤销与 Back-Channel 通知协调，HTTP 与联邦入口共享
 ├── oidc/          # OIDC 核心：授权码 / PKCE / Refresh / JWKS / TokenClaims
 ├── federation/    # 外部 IdP 联邦（含社交登录 Provider）
 ├── usecase/       # login, register, sso, token, mfa, logout
@@ -219,6 +221,8 @@ internal/
 SSO 复用和有保证要求的资源访问对照当前策略，旧密码保证不因后来启用 MFA 或签名仍有效而自动满足要求；Refresh 和 SSO 续期保持原认证时间及保证。实际补充/重新认证才产生新证据，非 SSO 登录仍可完成本次授权，外部保证只接受已验证且明确信任的映射。
 
 决策见 [ADR-0008](adr/0008-unified-authentication-context.md)。上下文、完成判定、MFA 组合/生命周期及联邦关联见 §5.1.5～§5.1.6；签发与页面衔接已落地，接口见 [C2 契约](contracts/C2-AUTH-CONTRACT.md)。
+
+OAuth2 授权由 `oauthauthorization` 模块统一经营 PAR、SSO 读取与续期、认证保证、同意暂停/续接、权限 scope 收窄和授权码签发。模块只接收授权参数、身份域和会话口令，返回跳转目标或结构化错误；HTTP adapter 负责解析请求与选择 302/JSON 响应。同意事务保存原始 step-up 要求及认证来源，续接在写入 grant 前重新对照当前账号、凭据代际、因子与策略，并复核原始认证新鲜度。账号条款、GDPR、grants 与设备管理由独立账号 HTTP adapter 持有；本地撤销成功后的 Back-Channel 通知通过共享 `sessionlogout` 模块协调。
 
 ### 5.1.5 MFA 组合与恢复（2026-11-30 已确定）
 
@@ -496,6 +500,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | SCIM 2.0 用户/组列表查询下推 | 已实现，真实 PG/MySQL 大数据量验收待 | 常见过滤/计数/排序/分页下推 SQL（固定 4～5 条查询、仅水合当前页）；派生属性与复杂表达式回退全量扫描；scim 包等价性与 5 万规模压测入口（需 `TEST_PG_DSN` / `SCIM_PERF_TEST`） |
 | 运营概览审计聚合 | 已实现，真实 PG/MySQL 大数据量验收待 | 审计总数、成功/失败、登录与按日趋势、Top Actions 按双库方言在 SQL 侧聚合（无 10,000 条行数截断）；>10,000 条回归需 `TEST_PG_DSN` / `TEST_MYSQL_DSN` |
 | OIDC/OAuth2 核心（授权码 + PKCE、Refresh 轮换、Userinfo、JWKS） | 已验收 | [C1](contracts/OIDC-C1-CONTRACT.md)、[C2](contracts/C2-AUTH-CONTRACT.md)、§16.8（签名密钥生命周期跨副本权威版本复核） |
+| OAuth2 授权与同意续接模块 | 已实现，外部验收待 | §5.1.4；PAR、SSO 与非 SSO 事务、当前认证保证复核、scope 收窄、共享登出通知和账号 HTTP adapter 已通过本地回归；真库验收见 [TODO P1-B](TODO.md) |
 | 机器身份（`client_credentials` service account）的签发与验签 | 已实现，真实 PG/Redis 验收待 | §6、[C1](contracts/OIDC-C1-CONTRACT.md) |
 | SSO、静默认证、单点登出与 Back-Channel | 已验收 | [C2](contracts/C2-AUTH-CONTRACT.md)、[E2](contracts/E2-LOGOUT-BACKCHANNEL-CONTRACT.md) |
 | 持久凭据代际与撤销范围（account/session/family/token） | 已验收 | [C3](contracts/C3-REVOCATION-REFRESH-CONTRACT.md) |

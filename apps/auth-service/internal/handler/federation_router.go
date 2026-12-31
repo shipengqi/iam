@@ -14,6 +14,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionlogout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -26,9 +27,9 @@ type FederationRouter struct {
 	subjects *SubjectResolver
 	limiter  *ratelimit.Limiter
 	sessions sso.Store
-	// onSessionRevoked 在本地权威撤销成功后为每个被关闭的会话触发 Back-Channel 通知。
+	// logoutNotifications 在本地权威撤销成功后为每个被关闭的会话触发 Back-Channel 通知。
 	// 通知失败不回滚已完成的撤销，也不影响 SAML LogoutResponse 的语义。
-	onSessionRevoked func(ctx context.Context, tenantID, userID, sessionID string)
+	logoutNotifications sessionlogout.Notifications
 }
 
 // FederationRouterDeps is the complete interface of the federation module.
@@ -36,12 +37,12 @@ type FederationRouter struct {
 // an unauthenticated identity. The limiter is required too: LDAP 密码登录是
 // 一个可被离线字典攻击的入口，装配期缺少限流器不能静默退化为「不限流」。
 type FederationRouterDeps struct {
-	Surface          *httpsurface.Surface
-	Service          *federation.Service
-	Subjects         *SubjectResolver
-	Limiter          *ratelimit.Limiter
-	Sessions         sso.Store
-	OnSessionRevoked func(ctx context.Context, tenantID, userID, sessionID string)
+	Surface  *httpsurface.Surface
+	Service  *federation.Service
+	Subjects *SubjectResolver
+	Limiter  *ratelimit.Limiter
+	Sessions sso.Store
+	Logout   sessionlogout.Notifications
 }
 
 // NewFederationRouter constructs the whole module in one call.
@@ -52,7 +53,7 @@ func NewFederationRouter(deps FederationRouterDeps) *FederationRouter {
 	gin.SetMode(gin.ReleaseMode)
 	r := &FederationRouter{surface: deps.Surface, service: deps.Service,
 		subjects: deps.Subjects, limiter: deps.Limiter,
-		sessions: deps.Sessions, onSessionRevoked: deps.OnSessionRevoked}
+		sessions: deps.Sessions, logoutNotifications: deps.Logout}
 	r.routesOn(deps.Surface)
 	return r
 }
@@ -223,8 +224,8 @@ func (r *FederationRouter) samlSLO(c *gin.Context) {
 	if res.IsRequest {
 		// 本地权威撤销已在 service 内完成并成功返回；随后才触发通知与清 Cookie。
 		for _, handle := range res.RevokedSessions {
-			if r.onSessionRevoked != nil {
-				r.onSessionRevoked(ctx, tenantID, res.UserID, handle)
+			if r.logoutNotifications != nil {
+				r.logoutNotifications.NotifyRevokedSession(ctx, tenantID, res.UserID, handle)
 			}
 		}
 		if shouldClearSLOCookie(c.Request, cookieHandle, cookieStale, res.RevokedSessions) {

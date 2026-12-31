@@ -2,25 +2,13 @@ package handler
 
 import (
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oauthauthorization"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/parstore"
-	"github.com/iam-platform/iam/packages/go/domain"
 )
 
-// par 实现 RFC 9126 Pushed Authorization Requests。
-//
-// 存在的理由：authorize 的 GET query 会落进访问日志、浏览器历史与 Referer，
-// 且长度受 URL 限制；把参数改成「服务端先收、客户端只拿引用」同时解决
-// 泄漏面与长度上限。校验前移也意味着未注册的 scope / redirect_uri /
-// grant_type 在用户看到登录页之前就被拒绝。
-//
-// 这里不做租户准入（Admit）：PAR 只保存参数、不签发任何凭据，准入在
-// authorize 与 token 两处仍是唯一关口。重复一次准入只会多一个故障点，
-// 不会改变任何签发结果。
 func (r *OIDCRouter) par(c *gin.Context) {
 	w, req := c.Writer, c.Request
 	w.Header().Set("Cache-Control", "no-store")
@@ -29,114 +17,22 @@ func (r *OIDCRouter) par(c *gin.Context) {
 		protocolFail(w, oidc.ProtocolError("invalid_request", "invalid form"))
 		return
 	}
-	form := req.PostForm
-	for key, values := range form {
-		if len(values) != 1 {
-			protocolFail(w, oidc.ProtocolError("invalid_request", "duplicate "+key))
-			return
-		}
-	}
-	tenantID := c.Param("tenantID")
-	if tenantID == "" {
-		tenantID = strings.TrimSpace(form.Get("tenant_id"))
-	}
-	if tenantID == "" {
-		tenantID = r.surface.TenantID(req)
-	}
-	if tenantID == "" {
-		protocolFail(w, oidc.ProtocolError("invalid_request", "tenant_id is required"))
-		return
-	}
-	clientID, method, secret, err := parClientAuthentication(req, form)
+	creds, err := parseFormClientAuth(req, req.PostForm, clientAuthOptions{rejectAssertion: true})
 	if err != nil {
 		protocolFail(w, err)
 		return
 	}
-	client, err := r.clientAuth.Authenticate(req.Context(), tenantID, clientID, method, secret, oidc.ClientAuthPolicy{})
+	tenant := c.Param("tenantID")
+	if tenant == "" {
+		tenant = strings.TrimSpace(req.PostForm.Get("tenant_id"))
+	}
+	if tenant == "" {
+		tenant = r.surface.TenantID(req)
+	}
+	result, err := r.oauth.Push(req.Context(), oauthauthorization.PARInput{TenantID: tenant, ClientID: creds.ClientID, Method: creds.Method, Secret: creds.Secret, Params: req.PostForm})
 	if err != nil {
 		protocolFail(w, err)
 		return
 	}
-	authReq := oidc.AuthRequest{
-		ClientID: clientID, RedirectURI: form.Get("redirect_uri"),
-		ResponseType: form.Get("response_type"), Scope: form.Get("scope"),
-		State: form.Get("state"), Nonce: form.Get("nonce"),
-		CodeChallenge:       form.Get("code_challenge"),
-		CodeChallengeMethod: form.Get("code_challenge_method"),
-		Resource:            form.Get("resource"), TenantID: tenantID,
-	}
-	if !client.AllowsRedirect(authReq.RedirectURI) {
-		protocolFail(w, oidc.ProtocolError("invalid_request", "redirect_uri is not registered"))
-		return
-	}
-	if err := oidc.ValidateAuthorizationRequest(client, &authReq); err != nil {
-		protocolFail(w, err)
-		return
-	}
-	form.Set("resource", authReq.Resource)
-	requestURI, err := r.pushed.Push(req.Context(), parstore.Record{
-		TenantID: tenantID, ClientID: clientID, Params: form,
-	})
-	if err != nil {
-		protocolFail(w, err)
-		return
-	}
-	protocolJSON(w, http.StatusCreated, map[string]any{
-		"request_uri": requestURI,
-		"expires_in":  int(parstore.TTL.Seconds()),
-	})
-}
-
-// parClientAuthentication 从 Basic 认证或表单 client_id 解析调用方。
-// public 客户端按 client_id 认证（method=none），与 token 端点一致：
-// 不接受 client_secret_post，避免 secret 落进表单日志。
-func parClientAuthentication(req *http.Request, form url.Values) (clientID, method, secret string, err error) {
-	creds, err := parseFormClientAuth(req, form, clientAuthOptions{rejectAssertion: true})
-	if err != nil {
-		return "", "", "", err
-	}
-	return creds.ClientID, creds.Method, creds.Secret, nil
-}
-
-// authorizeParams 决定这次 authorize 的参数来源。
-//
-// 三种来源，信任级别不同：
-//  1. request_uri：PAR 已把参数交给服务端校验并一次性保存（调用方已在此前
-//     消费记录），authorize 只按引用取回；
-//  2. 裸参数 + txn：txn 是服务端在认证后签发的一次性事务，随后由
-//     takeTransaction 逐项比对——参数仍不可由调用方自由改写；
-//  3. 裸参数（无 request_uri、无 txn）：只有租户显式关闭 PAR 强制时才允许。
-//
-// 租户开关为 true（默认）时第 3 种直接拒绝，这就是 FAPI 2.0 的
-// "no bare authorization request" 要求。
-func (r *OIDCRouter) authorizeParams(q url.Values, pushed parstore.Record, requestURI, tenantID string,
-	policy domain.AuthPolicy) (url.Values, error) {
-	if requestURI == "" {
-		if policy.PARRequired() && strings.TrimSpace(q.Get("txn")) == "" {
-			return nil, oidc.ProtocolError("invalid_request",
-				"authorization requests must be pushed to the par endpoint (request_uri is required)")
-		}
-		return q, nil
-	}
-	if pushed.TenantID != tenantID {
-		return nil, oidc.ProtocolError("invalid_request", "request_uri belongs to another identity domain")
-	}
-	if clientID := strings.TrimSpace(q.Get("client_id")); clientID != "" && clientID != pushed.ClientID {
-		return nil, oidc.ProtocolError("invalid_request", "client_id does not match request_uri")
-	}
-	// 只有 PAR 记录里的参数参与授权；请求上多带的参数一律不生效（否则
-	// 调用方可以在 request_uri 之外夹带 scope / redirect_uri 覆盖记录）。
-	params := url.Values{}
-	for key, values := range pushed.Params {
-		params[key] = append([]string(nil), values...)
-	}
-	params.Set("client_id", pushed.ClientID)
-	// tenant_id 与 txn 不是授权参数，而是本次请求的定位/凭据参数，保留原值。
-	if tenant := strings.TrimSpace(q.Get("tenant_id")); tenant != "" {
-		params.Set("tenant_id", tenant)
-	}
-	if txn := strings.TrimSpace(q.Get("txn")); txn != "" {
-		params.Set("txn", txn)
-	}
-	return params, nil
+	protocolJSON(w, http.StatusCreated, result)
 }

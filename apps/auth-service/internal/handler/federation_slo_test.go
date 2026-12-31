@@ -146,11 +146,7 @@ func newHandlerSLOEnv(t *testing.T) *handlerSLOEnv {
 		Surface: httpsurface.New(httpsurface.Deps{}),
 		Service: svc, Subjects: handler.NewSubjectResolver(sessions, nil), Limiter: ratelimit.NewNoop(),
 		Sessions: sessions,
-		OnSessionRevoked: func(_ context.Context, tenantID, userID, sessionID string) {
-			env.revoked = append(env.revoked, handlerRevokedCall{
-				tenantID: tenantID, userID: userID, sessionID: sessionID,
-			})
-		},
+		Logout:   handlerSLONotifications{env: env},
 	})
 	return env
 }
@@ -445,4 +441,10 @@ func TestSAMLSLOHandlerFailsClosedOnRevocationFailure(t *testing.T) {
 		t.Fatalf("revocation attempts = %+v", env.sink.recorded())
 	}
 	assertHandlerSession(t, env.sessions, federated, true)
+}
+
+type handlerSLONotifications struct{ env *handlerSLOEnv }
+
+func (n handlerSLONotifications) NotifyRevokedSession(_ context.Context, tenantID, userID, sessionID string) {
+	n.env.revoked = append(n.env.revoked, handlerRevokedCall{tenantID: tenantID, userID: userID, sessionID: sessionID})
 }

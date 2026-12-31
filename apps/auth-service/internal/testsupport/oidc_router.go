@@ -15,11 +15,13 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oauthauthorization"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/parstore"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionlogout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
@@ -197,16 +199,50 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 	if consents == nil {
 		consents = consent.New(&consent.MemoryStore{})
 	}
+	coordinator := sessionlogout.New(sessionlogout.Deps{Sessions: sessions, Revocation: revocation, Clients: clients, SessionClients: sessionClients, Notifier: opts.Backchannel})
+	oauth := oauthauthorization.New(oauthauthorization.Deps{
+		Flow:           flow,
+		Clients:        clients,
+		Admission:      adm,
+		Completion:     auth.Completion(),
+		Sessions:       sessions,
+		Transactions:   sessionIss.Transactions(),
+		SessionClients: sessionClients,
+		Consents:       consents,
+		Pushed:         pushed,
+		Permissions:    permissions,
+		ConsentBase:    "http://localhost:8080/pages",
+	})
+	identityResolver := identity.New(identity.Deps{Verifier: oidcUserinfoVerifier{keys: keys}, States: states, Admission: adm})
+	accounts := handler.NewAccountRouter(handler.AccountRouterDeps{
+		Surface:    surface,
+		Auth:       auth,
+		Issuer:     issuer,
+		Limiter:    limiter,
+		Auditor:    auditor,
+		Sessions:   sessions,
+		SessionIss: sessionIss,
+		Logout:     coordinator,
+		Clients:    clients,
+		Consents:   consents,
+		Identity:   identityResolver,
+		Subject:    handler.NewSubjectResolver(sessions, keys),
+		Recovery:   recovery,
+		GDPR:       gdprService,
+	})
 	return handler.NewOIDCRouter(handler.OIDCRouterDeps{
-		Permissions: permissions,
-		Surface:     surface, Flow: flow, Keys: keys, Clients: clients,
-		Auth: auth, Issuer: issuer, Admission: adm, Limiter: limiter,
-		Auditor: auditor, Sessions: sessions, SessionIss: sessionIss,
-		Revocation: revocation, SessionClients: sessionClients,
-		Backchannel: opts.Backchannel, Authorization: authorization,
-		Consents: consents, ConsentBase: "http://localhost:8080/pages",
-		States: states, Recovery: recovery, GDPR: gdprService, Pushed: pushed,
-		DPoPVerify: opts.DPoPVerify,
+		Surface:       surface,
+		Flow:          flow,
+		Keys:          keys,
+		Clients:       clients,
+		Issuer:        issuer,
+		Logout:        coordinator,
+		Limiter:       limiter,
+		Authorization: authorization,
+		Identity:      identityResolver,
+		OAuth:         oauth,
+		Accounts:      accounts,
+		DPoPVerify:    opts.DPoPVerify,
 	})
 }
 
@@ -216,4 +252,10 @@ type PermissivePermissions struct{}
 
 func (PermissivePermissions) PermissionsFor(_ context.Context, _ string, _ string) ([]string, error) {
 	return []string{"*"}, nil
+}
+
+type oidcUserinfoVerifier struct{ keys *oidc.KeyManager }
+
+func (v oidcUserinfoVerifier) VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error) {
+	return v.keys.VerifyAccessToken(ctx, token, oidc.UserinfoAudience)
 }

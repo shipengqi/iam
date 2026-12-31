@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -428,5 +429,52 @@ func TestConsentChallengeAndJSONDecision(t *testing.T) {
 	after, _ := f.consents.List(context.Background(), "t_1", "u1")
 	if len(after) != 0 {
 		t.Fatalf("expected 0 active grants after revoke, got %d", len(after))
+	}
+}
+
+// ADR-0008 requires current assurance at consent resumption, before any durable grant.
+func TestConsentDecisionRechecksAssuranceBeforeGrant(t *testing.T) {
+	for _, jsonResponse := range []bool{false, true} {
+		t.Run(fmt.Sprint(jsonResponse), func(t *testing.T) {
+			f := newConsentFixture(t)
+			token := f.issueTransaction(t, "t_1", "u1")
+			cfg := domain.DefaultTenantConfig()
+			cfg.Auth.ConsentRequired = true
+			cfg.Auth.RequireMFA = true
+			f.adm.SetAdmitted(tenantadmission.NewAdmission(cfg, "", 2))
+			path := "/api/v1/consent/decision"
+			if jsonResponse {
+				path += "?format=json"
+			}
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(consentDecisionBody(token)))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			f.router.ServeHTTP(w, req)
+			target := w.Header().Get("Location")
+			if jsonResponse {
+				if w.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+				}
+				var out struct {
+					Data struct {
+						RedirectURL string `json:"redirect_url"`
+					} `json:"data"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+					t.Fatal(err)
+				}
+				target = out.Data.RedirectURL
+			} else if w.Code != http.StatusFound {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			callback, err := url.Parse(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if callback.Query().Get("error") != "login_required" || callback.Query().Get("code") != "" || callback.Query().Get("state") != "xyz" {
+				t.Fatalf("obsolete assurance issued authorization: %q", target)
+			}
+			requireNoGrant(t, f)
+		})
 	}
 }

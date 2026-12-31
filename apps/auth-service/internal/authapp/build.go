@@ -30,10 +30,12 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
+	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/loginrisk"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oauthauthorization"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/onetime"
 	"github.com/iam-platform/iam/apps/auth-service/internal/orgmfapolicy"
@@ -42,6 +44,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionlogout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantresolver"
@@ -327,16 +330,52 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Policies: policySnapshots, Authorization: authorization,
 		Lockouts: lockouts, LockoutUsers: userStore, Recovery: resetSvc,
 	})
+	sessionClients := sso.NewRedisClientIndex(rdb)
+	logoutCoordinator := sessionlogout.New(sessionlogout.Deps{Sessions: sessionStore, Revocation: credRevocation, Clients: clients, SessionClients: sessionClients, Notifier: bcNotifier})
+	oauth := oauthauthorization.New(oauthauthorization.Deps{
+		Flow:           flow,
+		Clients:        clients,
+		Admission:      admission,
+		Completion:     authUC.Completion(),
+		Sessions:       sessionStore,
+		Transactions:   transactions,
+		SessionClients: sessionClients,
+		Consents:       consents,
+		Pushed:         pushedRequests,
+		Permissions:    policySnapshots,
+		ConsentBase:    cfg.PagesBaseURL,
+	})
+	identityResolver := identity.New(identity.Deps{Verifier: oidcUserinfoVerifier{keys: keys}, States: stateReader, Admission: admission})
+	accounts := handler.NewAccountRouter(handler.AccountRouterDeps{
+		Surface:    surface,
+		Auth:       authUC,
+		Issuer:     cfg.Issuer,
+		Limiter:    limiter,
+		Auditor:    auditor,
+		Sessions:   sessionStore,
+		SessionIss: sessionIss,
+		Logout:     logoutCoordinator,
+		Clients:    clients,
+		Consents:   consents,
+		Identity:   identityResolver,
+		Subject:    handler.NewSubjectResolver(sessionStore, keys),
+		Recovery:   resetSvc,
+		Terms:      termsService,
+		GDPR:       gdprService,
+	})
 	oidcRouter := handler.NewOIDCRouter(handler.OIDCRouterDeps{
-		Surface: surface, Flow: flow, Keys: keys, Clients: clients, Auth: authUC, Issuer: cfg.Issuer,
-		Admission: admission, Limiter: limiter, Auditor: auditor,
-		Sessions: sessionStore, SessionIss: sessionIss,
-		Revocation: credRevocation, SessionClients: sso.NewRedisClientIndex(rdb),
-		Backchannel: bcNotifier, Authorization: authorization,
-		Consents: consents, ConsentBase: cfg.PagesBaseURL,
-		States: stateReader, Recovery: resetSvc,
-		DPoPVerify: dpopVerifier, Terms: termsService, GDPR: gdprService,
-		Pushed: pushedRequests, Permissions: policySnapshots,
+		Surface:       surface,
+		Flow:          flow,
+		Keys:          keys,
+		Clients:       clients,
+		Issuer:        cfg.Issuer,
+		Logout:        logoutCoordinator,
+		Limiter:       limiter,
+		Authorization: authorization,
+		Identity:      identityResolver,
+		OAuth:         oauth,
+		Accounts:      accounts,
+		DPoPVerify:    dpopVerifier,
 	})
 
 	bcCtx, bcCancel := context.WithCancel(context.Background())
@@ -393,8 +432,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		fedRouter = handler.NewFederationRouter(handler.FederationRouterDeps{
 			Surface: surface, Service: fedService,
 			Subjects: handler.NewSubjectResolver(sessionStore, keys), Limiter: limiter,
-			Sessions:         sessionStore,
-			OnSessionRevoked: oidcRouter.NotifySessionRevoked,
+			Sessions: sessionStore,
+			Logout:   logoutCoordinator,
 		})
 	}
 
@@ -475,4 +514,10 @@ func (a admissionChallengePolicy) ChallengePolicy(ctx context.Context, tenantID 
 		TTL:         time.Duration(login.MFAChallengeTTLSeconds) * time.Second,
 		MaxAttempts: login.MFAChallengeMaxAttempts,
 	}, nil
+}
+
+type oidcUserinfoVerifier struct{ keys *oidc.KeyManager }
+
+func (v oidcUserinfoVerifier) VerifyToken(ctx context.Context, token string) (oidc.TokenClaims, error) {
+	return v.keys.VerifyAccessToken(ctx, token, oidc.UserinfoAudience)
 }

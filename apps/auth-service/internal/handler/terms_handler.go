@@ -9,7 +9,7 @@ import (
 
 // termsAccept 记录当前已认证用户对生效版本的同意。
 // 身份只来自可信 SSO 会话；IP/UA 来自请求，可信 IP 依赖部署层 TRUSTED_PROXIES。
-func (r *OIDCRouter) termsAccept(c *gin.Context) {
+func (r *AccountRouter) termsAccept(c *gin.Context) {
 	req := c.Request
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {

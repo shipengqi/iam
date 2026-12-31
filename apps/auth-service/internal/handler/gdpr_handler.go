@@ -15,7 +15,7 @@ import (
 
 // dataExport 返回当前已认证用户的个人数据副本。格式只允许 json/csv；
 // SQL 注入与路径穿越都不可能，因为文件名是固定的。
-func (r *OIDCRouter) dataExport(c *gin.Context) {
+func (r *AccountRouter) dataExport(c *gin.Context) {
 	req := c.Request
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
@@ -43,7 +43,7 @@ func (r *OIDCRouter) dataExport(c *gin.Context) {
 // 登记请求、软删账号、递增凭据代际、推进 policy_version 并写入持久审计，
 // 提交后再清理 Redis 会话。成功后当前会话即失效，响应只返回保留期，
 // 不返回可枚举的账号状态；提交前失败可凭原会话安全重试。
-func (r *OIDCRouter) requestDeletion(c *gin.Context) {
+func (r *AccountRouter) requestDeletion(c *gin.Context) {
 	req := c.Request
 	subject, apiErr := r.subject.Resolve(req, SubjectSessionOnly)
 	if apiErr != nil {
@@ -70,7 +70,7 @@ func (r *OIDCRouter) requestDeletion(c *gin.Context) {
 
 // recordSubjectAudit 把 GDPR 自助操作写成与登录/同意相同的持久审计事实。
 // 审计写入失败即请求失败，不能出现「已导出/已删除但无留痕」。
-func (r *OIDCRouter) recordSubjectAudit(c *gin.Context, subject *Subject, action string, details map[string]any) error {
+func (r *AccountRouter) recordSubjectAudit(c *gin.Context, subject *Subject, action string, details map[string]any) error {
 	eventID, err := mq.NewID()
 	if err != nil {
 		return response.NewAPIError(response.CodeStateUnavailable, "audit event ID unavailable", nil)
