@@ -277,10 +277,6 @@ func TestMFACompletionPaths(t *testing.T) {
 			wantStatus: http.StatusOK, wantSteps: []string{"mark", "clear"}, wantConfirm: 1, wantCookie: true,
 		},
 		{
-			name: "step-up reissue never marks or clears", purpose: mfachallenge.PurposeLogin,
-			wantStatus: http.StatusOK, wantSteps: []string{}, wantVerify: 1, wantCookie: true,
-		},
-		{
 			name: "restricted confirm rejects login challenge", purpose: mfachallenge.PurposeLogin,
 			wantStatus: http.StatusForbidden, wantSteps: []string{}, wantCookie: false,
 		},
@@ -306,28 +302,6 @@ func TestMFACompletionPaths(t *testing.T) {
 					response.Fail(f.writer, err)
 				} else {
 					writeLoginDelivery(f.writer, delivery, map[string]any{"verified": true})
-				}
-			case "step-up reissue never marks or clears":
-				base := authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)
-				sess, err := f.sessions.Create(domain.WithCredentialVersion(
-					authn.WithContext(ctx, base), 1), "t_1", "u1", time.Hour)
-				if err != nil {
-					t.Fatal(err)
-				}
-				reissued, err := f.complete.ReissueStepUp(ctx, sess, "123456", false)
-				if err != nil {
-					response.Fail(f.writer, err)
-				} else {
-					writeReissuedSession(f.writer, reissued, map[string]any{"verified": true})
-					if reissued.Issued.Session.ID == sess.ID {
-						t.Fatal("step-up must rotate the session token")
-					}
-					if _, err := f.sessions.Get(ctx, "t_1", sess.ID); !errors.Is(err, sso.ErrNoSession) {
-						t.Fatalf("previous session must be retired after step-up, got %v", err)
-					}
-					if _, err := f.sessions.Get(ctx, "t_1", reissued.Issued.Session.ID); err != nil {
-						t.Fatalf("reissued session must be usable: %v", err)
-					}
 				}
 			}
 			if f.writer.Code != tc.wantStatus {
@@ -384,27 +358,5 @@ func TestMFANeedsEnrollmentKeepsOriginalEvidence(t *testing.T) {
 	if subject.TenantID != "t_1" || subject.UserID != "u1" ||
 		!reflect.DeepEqual(subject.Methods, []string{authn.MethodPassword}) {
 		t.Fatalf("restricted enrollment lost original evidence: %+v", subject)
-	}
-}
-
-func TestMFASessionReissueCannotDeliverIncompletePolicyDecision(t *testing.T) {
-	f := newCompletionFixture(t)
-	f.auth.decision = authn.Decision{State: authn.StateNeedsEnrollment}
-	ctx := context.Background()
-	base := authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)
-	sess, err := f.sessions.Create(domain.WithCredentialVersion(
-		authn.WithContext(ctx, base), 1), "t_1", "u1", time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = f.complete.ReissueSession(ctx, sess, base, false, false)
-	if err != nil {
-		response.Fail(f.writer, err)
-	}
-	if f.writer.Code != http.StatusUnauthorized || len(f.writer.Result().Cookies()) != 0 || len(*f.steps) != 0 {
-		t.Fatalf("incomplete reissue delivered credentials: %d %s steps=%v", f.writer.Code, f.writer.Body.String(), *f.steps)
-	}
-	if _, err := f.sessions.Get(ctx, "t_1", sess.ID); err != nil {
-		t.Fatalf("failed reissue must leave the original session intact: %v", err)
 	}
 }

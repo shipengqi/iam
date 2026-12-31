@@ -10,7 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
+	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -39,6 +39,8 @@ type MFAVerifier interface {
 // （暗示代码缺陷），也不能报 400（暗示用户输错），更不能降级为密码认证。
 func mfaError(err error) error {
 	switch {
+	case err == nil:
+		return nil
 	case errors.Is(err, mfa.ErrNotEnrolled):
 		return response.NewAPIError(response.CodeMFANotEnrolled,
 			"no usable authenticator for this account", nil)
@@ -102,46 +104,13 @@ func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code 
 		response.Fail(w, apiErr)
 		return
 	}
-	if code == "" {
-		response.Fail(w, response.NewAPIError(response.CodeValidation, "code is required", nil))
-		return
-	}
 	sess := subject.Session
-	if sess == nil {
-		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
-		return
-	}
-	// 动态码校验之前先扣 per-user 额度：路由级 IP 限流挡不住换 IP 猜码，
-	// 而这里按账号计数，跨实例、跨会话共享同一份额度。
-	if err := r.stepUpBudget(req.Context(), subject.TenantID, subject.UserID); err != nil {
-		response.Fail(w, err)
-		return
-	}
 	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
-	reissued, err := r.completionModule.ReissueStepUp(ctx, sess, code, r.surface.CookieSecure(req))
+	reissued, err := r.selfService.StepUp(ctx, sess, code, r.surface.CookieSecure(req))
 	if r.failComplete(w, err) {
 		return
 	}
 	writeReissuedSession(w, reissued, map[string]any{"verified": true})
-}
-
-// stepUpBudget 扣一次 step-up 动态码的 per-user 尝试额度。
-//
-// 额度耗尽返回 429 而不是 401/400：它描述的是「尝试过于频繁」，与凭据是否正确
-// 无关；把它折成凭据错误会让客户端继续猜，也掩盖了真实的限流原因。
-// 限流器故障 fail-closed 503 —— 无法确认额度时不能放行无上限的猜码。
-func (r *Router) stepUpBudget(ctx context.Context, tenantID, userID string) error {
-	identity := tenantID + ":" + userID
-	allowed, err := r.limiter.Allow(ctx, ratelimit.ScopeMFAStepUp, identity)
-	if err != nil {
-		return response.NewAPIError(response.CodeStateUnavailable,
-			"rate limiter unavailable", map[string]any{"scope": ratelimit.ScopeMFAStepUp})
-	}
-	if !allowed {
-		return response.NewAPIError(response.CodeTooManyRequests,
-			"too many verification attempts", map[string]any{"scope": ratelimit.ScopeMFAStepUp})
-	}
-	return nil
 }
 
 // verifyMfaTransaction 是登录阶段待完成事务路径。
@@ -206,7 +175,7 @@ func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, 
 	writeLoginDelivery(w, delivery, map[string]any{"verified": true})
 }
 
-func writeReissuedSession(w http.ResponseWriter, reissued reissuedSession, extra map[string]any) {
+func writeReissuedSession(w http.ResponseWriter, reissued selfservice.ReissuedSession, extra map[string]any) {
 	reissued.Issued.Write(w)
 	data := map[string]any{"assurance": reissued.Assurance, "expires_at": reissued.Issued.Session.ExpiresAt}
 	for k, v := range extra {
@@ -253,23 +222,18 @@ func (r *Router) enrollMfa(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	// 会话自助绑定必须来自近期真实认证；受限事务的身份来自登录阶段已校验的证据，
-	// 由 ValidateOriginal 保证代际仍有效，不受会话窗口限制。
+	ctx := domain.WithTenant(req.Context(), tenantID)
+	var enrollment *mfa.Enrollment
 	if session != nil {
-		if err := r.selfService.RequireRecentAuth(session.AuthContext()); err != nil {
-			response.Fail(w, err)
-			return
+		enrollment, err = r.selfService.EnrollTOTP(ctx, session)
+	} else {
+		if err = r.auth.Completion().CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorTOTP); err == nil {
+			enrollment, err = r.mfa.Enroll(ctx, tenantID, userID, userID)
+			err = mfaError(err)
 		}
 	}
-	ctx := domain.WithTenant(req.Context(), tenantID)
-	// 自助绑定由统一 authcompletion 校验因子策略（与 WebAuthn 注册共用同一 seam）。
-	if err := r.auth.Completion().CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorTOTP); err != nil {
-		response.Fail(w, err)
-		return
-	}
-	enrollment, err := r.mfa.Enroll(ctx, tenantID, userID, userID)
 	if err != nil {
-		response.Fail(w, mfaError(err))
+		response.Fail(w, err)
 		return
 	}
 	response.OK(w, enrollment)
@@ -371,24 +335,9 @@ func (r *Router) confirmMfa(c *gin.Context) {
 		response.Fail(w, apiErr)
 		return
 	}
-	sess := subject.Session
-	if sess == nil {
-		response.Fail(w, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil))
-		return
-	}
-	// 会话自助确认必须来自近期真实认证；旧会话不能借新的待确认认证器替换现有因子。
-	if err := r.selfService.RequireRecentAuth(sess.AuthContext()); err != nil {
-		response.Fail(w, err)
-		return
-	}
-	// 会话路径确认首码同样按账号扣减限流额度，防止换 IP 暴力猜码。
-	if err := r.stepUpBudget(req.Context(), subject.TenantID, subject.UserID); err != nil {
-		response.Fail(w, err)
-		return
-	}
 	ctx := withRequestDevice(domain.WithTenant(req.Context(), subject.TenantID), req)
-	reissued, err := r.completionModule.ConfirmSession(ctx, sess,
-		strings.TrimSpace(in.CurrentCode), code, r.surface.CookieSecure(req))
+	reissued, err := r.selfService.ConfirmTOTP(ctx, subject.Session,
+		in.CurrentCode, code, r.surface.CookieSecure(req))
 	if r.failComplete(w, err) {
 		return
 	}

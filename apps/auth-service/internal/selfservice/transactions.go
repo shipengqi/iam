@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/db"
@@ -164,27 +163,4 @@ type NoIdentities struct{}
 
 func (NoIdentities) HasActiveIdentity(context.Context, string, string) (bool, error) {
 	return false, nil
-}
-
-// LimiterBudget 把 ratelimit.Limiter 适配为高敏自助操作的按用户步进限流。
-type LimiterBudget struct {
-	limiter *ratelimit.Limiter
-}
-
-func NewLimiterBudget(limiter *ratelimit.Limiter) LimiterBudget {
-	return LimiterBudget{limiter: limiter}
-}
-
-func (b LimiterBudget) Check(ctx context.Context, tenantID, userID string) error {
-	if b.limiter == nil {
-		return nil
-	}
-	ok, err := b.limiter.Allow(ctx, "mfa_step_up", tenantID+":user:"+userID)
-	if err != nil {
-		return response.NewAPIError(response.CodeStateUnavailable, "rate limiter temporarily unavailable", nil)
-	}
-	if !ok {
-		return response.NewAPIError(response.CodeTooManyRequests, "too many requests, please retry later", nil)
-	}
-	return nil
 }

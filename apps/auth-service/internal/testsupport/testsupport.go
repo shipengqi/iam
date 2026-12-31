@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
@@ -93,8 +94,8 @@ func (NoopRecovery) RequestVerification(context.Context, string, string, string)
 func (NoopRecovery) ResendVerification(context.Context, accountrecovery.ResendRequest) error {
 	return nil
 }
-func (NoopRecovery) VerifyEmail(context.Context, string) error        { return nil }
-func (NoopRecovery) Reset(context.Context, string, string) error      { return nil }
+func (NoopRecovery) VerifyEmail(context.Context, string) error   { return nil }
+func (NoopRecovery) Reset(context.Context, string, string) error { return nil }
 
 // AuthRouterOptions overrides the baseline in-memory adapters for a focused
 // test. Every field that is left zero keeps the baseline value.
@@ -168,13 +169,14 @@ func AuthRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter,
 		deps.SelfService = selfservice.New(selfservice.Deps{
 			Admission:       tenantadmission.NewStubAdmission(),
 			Policy:          deps.Auth,
+			Completion:      deps.Auth.Completion(),
 			Users:           emptyUserStore{},
 			PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
 			MFA:             ssMFA,
 			Transactions:    selfservice.NewMemoryTransactions(deps.Auditor, nil),
 			Sessions:        sessions,
 			SessionIss:      deps.SessionIss,
-			StepUpBudget:    selfservice.NewLimiterBudget(deps.Limiter),
+			Limiter:         deps.Limiter,
 		})
 	}
 	return handler.NewRouter(deps)
@@ -182,7 +184,7 @@ func AuthRouter(auth *usecase.AuthUsecase, limiter *ratelimit.Limiter,
 
 // StubSelfService builds an in-memory self-service credential module for HTTP
 // router tests that focus on other routes (or pass a specific PasskeyManager).
-func StubSelfService(sessions sso.Store, sessionIss *sessionissue.Issuer, passkeys ...selfservice.PasskeyManager) *selfservice.Module {
+func StubSelfService(sessions sso.Store, sessionIss *sessionissue.Issuer, completion *authcompletion.Module, passkeys ...selfservice.PasskeyManager) *selfservice.Module {
 	adm := tenantadmission.NewStubAdmission()
 	auth := AuthUsecase(emptyUserStore{}, emptyUserStore{}, captcha.NewMemoryStore(),
 		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
@@ -193,6 +195,7 @@ func StubSelfService(sessions sso.Store, sessionIss *sessionissue.Issuer, passke
 	return selfservice.New(selfservice.Deps{
 		Admission:       adm,
 		Policy:          auth,
+		Completion:      completion,
 		Users:           emptyUserStore{},
 		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
 		MFA:             mfa.NewManager("IAM", mfa.NewMemoryStore()),
@@ -200,7 +203,7 @@ func StubSelfService(sessions sso.Store, sessionIss *sessionissue.Issuer, passke
 		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
 		Sessions:        sessions,
 		SessionIss:      sessionIss,
-		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+		Limiter:         ratelimit.NewNoop(),
 	})
 }
 

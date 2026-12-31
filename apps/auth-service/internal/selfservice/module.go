@@ -1,5 +1,5 @@
 // Package selfservice 拥有已登录用户在既有 Login Session 上的全部自助凭据与认证器变更：
-// TOTP 状态、TOTP 关闭、恢复码重生成、Passkey 删除与自助改密。
+// TOTP 注册/确认/step-up、状态与关闭、恢复码重生成、Passkey 注册/删除与自助改密。
 //
 // 所有高敏写路径统一在单一模块内执行：权威加载账号与策略（绝不硬编码 userMFARequired=false、
 // 策略拒绝在消费 TOTP 时间步之前发生）、按用户步进限流、近期认证校验、同事务 uow 落库与
@@ -18,15 +18,18 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	waweb "github.com/iam-platform/iam/apps/auth-service/internal/webauthn"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/domain/recentauth"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
@@ -36,8 +39,8 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 )
 
-// RecentAuthWindow 与联邦绑定一致（ADR-0009 / ADR-0010）：删除认证器要求近期真实认证。
-const RecentAuthWindow = 15 * time.Minute
+// RecentAuthWindow 是 C2 认证器操作窗口；联邦绑定使用 C4 的独立命名窗口。
+const RecentAuthWindow = recentauth.AuthenticatorWindow
 
 // PolicyEvaluator 按当前租户/组织策略与账号 MFA 要求判定认证上下文。
 type PolicyEvaluator interface {
@@ -52,6 +55,9 @@ type UserStore interface {
 
 // MFAManager 是 TOTP 生命周期的编译期依赖（零运行时 downcast）。
 type MFAManager interface {
+	Enroll(ctx context.Context, tenantID, userID, accountName string) (*mfa.Enrollment, error)
+	Confirm(ctx context.Context, tenantID, userID, code string) error
+	VerifyFactor(ctx context.Context, tenantID, userID, code string) (string, error)
 	Status(ctx context.Context, tenantID, userID string) (mfa.Status, error)
 	VerifyTOTPOnly(ctx context.Context, tenantID, userID, code string) error
 	DisableSelfService(ctx context.Context, tenantID, userID string, clearRequirement bool) (int64, error)
@@ -69,11 +75,6 @@ type PasskeyManager interface {
 // IdentityPresence 查询账号是否持有至少一个有效的外部联邦绑定（用于「不移除最后一种登录方式」门禁）。
 type IdentityPresence interface {
 	HasActiveIdentity(ctx context.Context, tenantID, userID string) (bool, error)
-}
-
-// BudgetChecker 对高敏自助操作施加按用户步进限流。
-type BudgetChecker interface {
-	Check(ctx context.Context, tenantID, userID string) error
 }
 
 // LockoutClearer 在自助改密后清理账号与标识符锁定状态（最佳努力，不回滚已提交改密）。
@@ -102,7 +103,8 @@ type Deps struct {
 	Transactions    Transactions
 	Sessions        sso.Store
 	SessionIss      *sessionissue.Issuer
-	StepUpBudget    BudgetChecker
+	Limiter         *ratelimit.Limiter
+	Completion      *authcompletion.Module
 	Lockouts        LockoutClearer
 	Brands          tenantbranding.Reader
 	Renderer        mail.Renderer
@@ -122,7 +124,8 @@ type Module struct {
 	tx              Transactions
 	sessions        sso.Store
 	sessionIss      *sessionissue.Issuer
-	budget          BudgetChecker
+	limiter         *ratelimit.Limiter
+	completion      *authcompletion.Module
 	lockouts        LockoutClearer
 	brands          tenantbranding.Reader
 	renderer        mail.Renderer
@@ -133,7 +136,7 @@ type Module struct {
 func New(deps Deps) *Module {
 	if deps.Admission == nil || deps.Policy == nil || deps.Users == nil ||
 		deps.PasswordHistory == nil || deps.MFA == nil || deps.Transactions == nil ||
-		deps.Sessions == nil || deps.SessionIss == nil || deps.StepUpBudget == nil {
+		deps.Sessions == nil || deps.SessionIss == nil || deps.Limiter == nil || deps.Completion == nil {
 		panic("selfservice: missing required dependency")
 	}
 	nowFn := deps.Now
@@ -156,7 +159,8 @@ func New(deps Deps) *Module {
 		tx:              deps.Transactions,
 		sessions:        deps.Sessions,
 		sessionIss:      deps.SessionIss,
-		budget:          deps.StepUpBudget,
+		limiter:         deps.Limiter,
+		completion:      deps.Completion,
 		lockouts:        deps.Lockouts,
 		brands:          deps.Brands,
 		renderer:        deps.Renderer,
@@ -202,7 +206,7 @@ func (m *Module) DisableTOTP(ctx context.Context, session *sso.Session, code str
 	if code == "" {
 		return sessionissue.Completion{}, response.NewAPIError(response.CodeValidation, "code is required", nil)
 	}
-	if err := m.budget.Check(ctx, session.TenantID, session.UserID); err != nil {
+	if err := m.checkBudget(ctx, session.TenantID, session.UserID); err != nil {
 		return sessionissue.Completion{}, err
 	}
 	tenantCtx := domain.WithTenant(ctx, session.TenantID)
@@ -261,7 +265,7 @@ func (m *Module) RegenerateRecoveryCodes(ctx context.Context, session *sso.Sessi
 	if code == "" {
 		return nil, response.NewAPIError(response.CodeValidation, "code is required", nil)
 	}
-	if err := m.budget.Check(ctx, session.TenantID, session.UserID); err != nil {
+	if err := m.checkBudget(ctx, session.TenantID, session.UserID); err != nil {
 		return nil, err
 	}
 	tenantCtx := domain.WithTenant(ctx, session.TenantID)
@@ -299,7 +303,7 @@ func (m *Module) ChangePassword(ctx context.Context, session *sso.Session, curre
 		return sessionissue.Completion{}, response.NewAPIError(response.CodeValidation,
 			"current_password and new_password are required", nil)
 	}
-	if err := m.budget.Check(ctx, session.TenantID, session.UserID); err != nil {
+	if err := m.checkBudget(ctx, session.TenantID, session.UserID); err != nil {
 		return sessionissue.Completion{}, err
 	}
 	tenantCtx := domain.WithTenant(ctx, session.TenantID)
@@ -389,13 +393,19 @@ func (m *Module) BeginPasskeyRegistration(ctx context.Context, session *sso.Sess
 	if m.passkeys == nil {
 		return nil, "", response.NewAPIError(response.CodeStateUnavailable, "webauthn is unavailable", nil)
 	}
-	if err := m.budget.Check(ctx, session.TenantID, session.UserID); err != nil {
+	if err := m.checkBudget(ctx, session.TenantID, session.UserID); err != nil {
 		return nil, "", err
 	}
 	if err := m.RequireRecentAuth(session.AuthContext()); err != nil {
 		return nil, "", err
 	}
 	tenantCtx := domain.WithTenant(ctx, session.TenantID)
+	if err := m.completion.AuthorizeOriginal(tenantCtx, session.AuthContext()); err != nil {
+		return nil, "", err
+	}
+	if err := m.completion.CheckFactorAllowed(tenantCtx, session.TenantID, session.UserID, domain.OrgMFAFactorWebAuthn); err != nil {
+		return nil, "", err
+	}
 	options, ceremonyID, err := m.passkeys.BeginRegistration(tenantCtx, session.TenantID, session.UserID)
 	if err != nil {
 		return nil, "", passkeyError(err)
@@ -417,13 +427,19 @@ func (m *Module) FinishPasskeyRegistration(ctx context.Context, session *sso.Ses
 	if m.passkeys == nil {
 		return sessionissue.Completion{}, response.NewAPIError(response.CodeStateUnavailable, "webauthn is unavailable", nil)
 	}
-	if err := m.budget.Check(ctx, session.TenantID, session.UserID); err != nil {
+	if err := m.checkBudget(ctx, session.TenantID, session.UserID); err != nil {
 		return sessionissue.Completion{}, err
 	}
 	if err := m.RequireRecentAuth(session.AuthContext()); err != nil {
 		return sessionissue.Completion{}, err
 	}
 	tenantCtx := domain.WithTenant(ctx, session.TenantID)
+	if err := m.completion.AuthorizeOriginal(tenantCtx, session.AuthContext()); err != nil {
+		return sessionissue.Completion{}, err
+	}
+	if err := m.completion.CheckFactorAllowed(tenantCtx, session.TenantID, session.UserID, domain.OrgMFAFactorWebAuthn); err != nil {
+		return sessionissue.Completion{}, err
+	}
 	ticket, err := m.sessionIss.Admit(tenantCtx, session.TenantID)
 	if err != nil {
 		return sessionissue.Completion{}, err
@@ -460,7 +476,7 @@ func (m *Module) DeletePasskey(ctx context.Context, session *sso.Session, creden
 	if m.passkeys == nil {
 		return sessionissue.Completion{}, response.NewAPIError(response.CodeStateUnavailable, "webauthn is unavailable", nil)
 	}
-	if err := m.budget.Check(ctx, session.TenantID, session.UserID); err != nil {
+	if err := m.checkBudget(ctx, session.TenantID, session.UserID); err != nil {
 		return sessionissue.Completion{}, err
 	}
 	if err := m.RequireRecentAuth(session.AuthContext()); err != nil {
@@ -560,9 +576,9 @@ func (m *Module) loadActiveUser(ctx context.Context, userID string) (*domain.Use
 // RequireRecentAuth 是会话类高敏操作的统一近期真实认证门禁：
 // 凭据代际、已验证方法、认证时间窗口与时钟偏移都在这一处。
 func RequireRecentAuth(c authn.Context, now time.Time) error {
-	now = now.UTC()
-	if c.CredentialVersion <= 0 || len(c.Methods) == 0 || c.AuthTime.IsZero() ||
-		c.AuthTime.After(now.Add(time.Minute)) || now.Sub(c.AuthTime) > RecentAuthWindow {
+	if err := recentauth.RequireRecent(recentauth.Evidence{
+		CredentialVersion: c.CredentialVersion, Methods: c.Methods, AuthTime: c.AuthTime,
+	}, now, recentauth.AuthenticatorWindow); err != nil {
 		return response.NewAPIError(response.CodeUnauthorized,
 			"recent authentication is required", map[string]any{"reauthentication_required": true})
 	}

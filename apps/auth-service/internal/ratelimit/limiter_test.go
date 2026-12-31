@@ -82,12 +82,12 @@ func TestAllowWindowDoesNotExtendOnEveryRequest(t *testing.T) {
 	}
 }
 
-// TestAllowDisabledScope 未配置的 scope 不限流（不依赖 Redis）。
-func TestAllowDisabledScope(t *testing.T) {
+// TestAllowUnknownScopeFailsClosed rejects misspelled or missing scopes.
+func TestAllowUnknownScopeFailsClosed(t *testing.T) {
 	limiter := ratelimit.New(nil, map[string]ratelimit.Policy{})
 	ok, err := limiter.Allow(context.Background(), "unknown", "x")
-	if err != nil || !ok {
-		t.Fatalf("disabled scope = %v / %v", ok, err)
+	if err == nil || ok {
+		t.Fatalf("unknown scope = %v / %v, want denied + error", ok, err)
 	}
 }
 
@@ -115,5 +115,16 @@ func TestRecoveryScopesAreConfigured(t *testing.T) {
 		if !ok || got != want {
 			t.Fatalf("scope %s = %+v (ok=%v), want %+v", scope, got, ok, want)
 		}
+	}
+}
+
+func TestAllowExplicitlyDisabledPolicy(t *testing.T) {
+	limiter := ratelimit.New(nil, map[string]ratelimit.Policy{"login": {Limit: 0}})
+	if ok, err := limiter.Allow(context.Background(), "login", "u"); err != nil || !ok {
+		t.Fatalf("explicit disable = %v / %v", ok, err)
+	}
+	var missing *ratelimit.Limiter
+	if ok, err := missing.Allow(context.Background(), ratelimit.ScopeMFAStepUp, "u"); err == nil || ok {
+		t.Fatalf("missing limiter = %v / %v", ok, err)
 	}
 }

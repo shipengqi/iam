@@ -8,9 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion/completiontest"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
+	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
 	"github.com/iam-platform/iam/apps/auth-service/internal/selfservice"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
@@ -29,6 +34,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/tenantbranding"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"github.com/pquerna/otp/totp"
+	"github.com/redis/go-redis/v9"
 )
 
 type stubUserStore struct {
@@ -63,6 +69,7 @@ func (s *stubUserStore) UpdatePasswordWithHistory(_ context.Context, _, userID, 
 
 type stubPolicy struct {
 	tenantRequireMFA bool
+	allowed          []string
 	factors          authn.Factors
 	err              error
 }
@@ -135,10 +142,6 @@ func (s *stubIdentities) HasActiveIdentity(context.Context, string, string) (boo
 	return s.has, s.err
 }
 
-type stubBudget struct{ err error }
-
-func (b *stubBudget) Check(context.Context, string, string) error { return b.err }
-
 type fixture struct {
 	mod        *selfservice.Module
 	users      *stubUserStore
@@ -147,10 +150,12 @@ type fixture struct {
 	mfaMgr     *mfa.Manager
 	passkeys   *stubPasskeys
 	identities *stubIdentities
+	challenges mfachallenge.Store
 	tx         *selfservice.MemoryTransactions
 	sessions   *sso.MemoryStore
 	issuer     *sessionissue.Issuer
-	budget     *stubBudget
+	limiter    *ratelimit.Limiter
+	redis      *miniredis.Miniredis
 	lockouts   *lockout.Service
 	now        time.Time
 }
@@ -194,13 +199,21 @@ func newFixtureWith(t *testing.T, wrap func(*sso.MemoryStore, *stubUserStore) ss
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget := &stubBudget{}
+	srv, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	rdb := redis.NewClient(&redis.Options{Addr: srv.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	limiter := ratelimit.New(rdb, nil)
 	lock := lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention)
 
 	f := &fixture{
 		users: users, policy: policy, mfaStore: mfaStore, mfaMgr: mfaMgr,
 		passkeys: passkeys, identities: identities, tx: tx, sessions: sessions,
-		issuer: issuer, budget: budget, lockouts: lock, now: now,
+		issuer: issuer, limiter: limiter, redis: srv, lockouts: lock, now: now,
+		challenges: mfachallenge.NewMemoryStore(),
 	}
 	f.mod = selfservice.New(selfservice.Deps{
 		Admission:       adm,
@@ -213,7 +226,8 @@ func newFixtureWith(t *testing.T, wrap func(*sso.MemoryStore, *stubUserStore) ss
 		Transactions:    tx,
 		Sessions:        sessionStore,
 		SessionIss:      issuer,
-		StepUpBudget:    budget,
+		Limiter:         limiter,
+		Completion:      authcompletion.New(fixtureAuthority{f}, f.challenges),
 		Lockouts:        lock,
 		Brands:          tenantbranding.StaticReader{Config: tenantbranding.Default("t1")},
 		Renderer:        mail.NewTemplateRenderer(),
@@ -346,12 +360,12 @@ func TestRegenerateRecoveryCodesAuditsAndRespectsStepUpBudget(t *testing.T) {
 	sess := f.createSession(t, f.now, authn.MethodPassword, authn.MethodTOTP)
 
 	// 限流命中直接返回 429
-	f.budget.err = response.NewAPIError(response.CodeTooManyRequests, "rate limited", nil)
+	f.exhaustBudget(t)
 	c1, _ := totp.GenerateCode(enr.Secret, time.Now())
 	if _, err := f.mod.RegenerateRecoveryCodes(ctx, sess, c1); apiCode(t, err) != response.CodeTooManyRequests {
 		t.Fatalf("expected 429, got %v", err)
 	}
-	f.budget.err = nil
+	f.redis.FastForward(16 * time.Minute)
 
 	codes, err := f.mod.RegenerateRecoveryCodes(ctx, sess, c1)
 	if err != nil || len(codes) != 10 {
@@ -537,14 +551,14 @@ func TestRegisterPasskeyEnforcesRecentAuthBudgetAndAtomicAudit(t *testing.T) {
 
 	// 2) 用户级步进预算耗尽时两阶段都返回 429。
 	fresh := f.createSession(t, f.now, authn.MethodPassword)
-	f.budget.err = response.NewAPIError(response.CodeTooManyRequests, "rate limited", nil)
+	f.exhaustBudget(t)
 	if _, _, err := f.mod.BeginPasskeyRegistration(ctx, fresh); apiCode(t, err) != response.CodeTooManyRequests {
 		t.Fatalf("budget begin: got %v, want 429", err)
 	}
 	if _, err := f.mod.FinishPasskeyRegistration(ctx, fresh, "stub-ceremony", json.RawMessage(`{"id":"x"}`), true); apiCode(t, err) != response.CodeTooManyRequests {
 		t.Fatalf("budget finish: got %v, want 429", err)
 	}
-	f.budget.err = nil
+	f.redis.FastForward(16 * time.Minute)
 
 	// 3) 审计写入失败：凭据不得落库，不能留下无审计的认证器变更。
 	options, ceremony, err := f.mod.BeginPasskeyRegistration(ctx, fresh)
@@ -604,7 +618,8 @@ func TestGormSelfServiceAtomicAudit(t *testing.T) {
 		Transactions:    selfservice.NewGormTransactions(store),
 		Sessions:        sessions,
 		SessionIss:      issuer,
-		StepUpBudget:    &stubBudget{},
+		Limiter:         ratelimit.NewNoop(),
+		Completion:      completiontest.New(userStore.GetByID, adm),
 	})
 
 	enr, err := mfaMgr.Enroll(ctx, tid, uid, "alice@example.com")
@@ -639,5 +654,38 @@ func TestGormSelfServiceAtomicAudit(t *testing.T) {
 	}
 	if user.MFARequired {
 		t.Fatal("expected self-opted mfa_required cleared in DB after optional-policy DisableTOTP")
+	}
+}
+
+type fixtureAuthority struct{ f *fixture }
+
+func (a fixtureAuthority) UserByID(ctx context.Context, id string) (*domain.User, error) {
+	u, err := a.f.users.GetByID(ctx, id)
+	if err == nil && u != nil {
+		if v := a.f.mfaStore.CredentialVersion(u.TenantID, id); v > u.CredentialVersion {
+			u.CredentialVersion = v
+		}
+	}
+	return u, err
+}
+func (a fixtureAuthority) Decide(ctx context.Context, c authn.Context, required bool) (authn.Decision, error) {
+	return a.f.policy.Decide(ctx, c, required)
+}
+func (a fixtureAuthority) AllowedFactors(context.Context, string, string) ([]string, error) {
+	if a.f.policy.err != nil {
+		return nil, a.f.policy.err
+	}
+	if a.f.policy.allowed != nil {
+		return a.f.policy.allowed, nil
+	}
+	return []string{domain.OrgMFAFactorTOTP, domain.OrgMFAFactorWebAuthn}, nil
+}
+func (fixtureAuthority) RecordLoginOnComplete(context.Context, string, time.Time) error { return nil }
+func (f *fixture) exhaustBudget(t *testing.T) {
+	t.Helper()
+	for i := 0; i < ratelimit.DefaultPolicies[ratelimit.ScopeMFAStepUp].Limit; i++ {
+		if _, err := f.limiter.Allow(context.Background(), ratelimit.ScopeMFAStepUp, "t1:u1"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

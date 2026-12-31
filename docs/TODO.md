@@ -1,6 +1,6 @@
 # 待实现与待验收清单
 
-> 维护日期：2026-12-24
+> 维护日期：2026-12-31
 > 原则：只列未完成、待验收、候选与明确不做；已完成项从本文件移除，事实写回 [ARCHITECTURE.md](ARCHITECTURE.md) §15、契约或 ADR。候选能力不代表开发承诺。
 > 来源：代码现状（以代码为准）、[ARCHITECTURE.md](ARCHITECTURE.md) 中标注【远期】的条目、[contracts](contracts/README.md) 未覆盖的外部验收范围，以及当前评审中尚未关闭的偏差。
 > 项目约定：开发阶段不兼容旧数据、不留兼容壳；遵循 deep module（小接口 + 深实现）。
@@ -74,6 +74,7 @@
 - **Helm 安全默认与 gRPC mTLS 集群验收**：Chart 已将 `RABBITMQ_URL` / `REDIS_URL` 移入 Secret、DB DSN 默认 `sslmode=require`、prod 强制启用 gRPC mTLS（证书挂载 `/etc/iam/grpc-tls`）并在 `appEnv=prod` 时拒绝空 Ingress TLS；管理端 Ingress 默认关闭且开启时必须配置来源白名单。需在真实集群渲染并部署验证：gRPC 证书 Secret 挂载后 auth/admin 互认成功、Ingress TLS 与 admin 白名单按预期生效、DB 使用 TLS 连接。
 - **入口安全头与 CSP 验收**：三份 nginx 已统一输出 HSTS/CSP/XFO/nosniff/Referrer-Policy/Permissions-Policy，并限制请求体、代理超时与 `Host` 转发；ECS 额外启用 TLS 套件/会话硬化与未知 Host `444` 默认 server。需在真实 ECS/Helm 入口用浏览器与 `curl -I` 确认：安全头实际到达、未知 Host 被断开、托管登录/控制台/品牌外链 Logo 不被 CSP 拦截、既有 e2e 不因 CSP 或 2 MiB 体积上限失败。
 - **浏览器与身份源**：真实外部 IdP/LDAP/SAML 对接（含 IdP 发起 SAML SLO 在真实 IdP 与真实 Redis/多副本下的验收；本地模拟 IdP 回归见 [C4 §8](contracts/C4-FEDERATED-BINDING-CONTRACT.md)；联邦登录在 pages/auth 分域部署下的 OIDC/SAML/社交 IdP 浏览器闭环见 [C4 §9](contracts/C4-FEDERATED-BINDING-CONTRACT.md)，本地分域回跳与继续授权回归已覆盖，真实环境待验）、完整浏览器全链路 e2e 的真实依赖复跑。浏览器侧不再调用 introspect；资源端鉴权由服务端 `client_secret_basic` 调用 `/oauth2/authorize-check`；自助联邦绑定 UI 见 P1-A。
+- **认证器生命周期真库与限流验收**：在真实 PostgreSQL / MySQL（`B1_DB_DSN` / `B1_DB_DRIVER`）运行 `TestGormSessionTOTPAtomicAudit`，验证 TOTP 重绑的原因子/新因子时间步、恢复批次与代际在审计 outbox 写入失败时整体回滚，原会话仍可重试；在真实 Redis 与多实例下复跑 `ScopeMFAStepUp` 的账号共享预算，确认 TOTP/Passkey/改密共用 `tenantID:userID` 计数，跨会话不能绕过。模块规则见 [ARCHITECTURE §5.1.5](ARCHITECTURE.md#515-mfa-组合与恢复2026-11-30-已确定)，真实环境结论回写 §15。
 - **授权面真库/全链路**：000036/000037 在 PG/MySQL 双库实跑、demo-rp 全链路 e2e 仍未见完成记录（全局验收清单）。按 [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) 在真实 PG/Redis 环境复跑共享令牌决策链路：管理令牌不得访问其他资源 audience，跨租户不得回传身份，资源 scope 不足拒绝，撤销/停用即时生效，管理模式的 Platform Grant 不向资源模式开放。
 - **数据范围与组织树权限边界真库验收**：在真实 PostgreSQL / MySQL（设置 `B1_DB_DSN` / `B1_DB_DRIVER`）下实跑 `TestDataScopeEnforcementRealDB` 与 `TestD1RealDependencies`，验证组织列表/子树 SQL 分页前过滤、已结束成员关系（`ended_at IS NULL`）隔离以及事务内撤权绕过请求级策略快照（[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)）。
 

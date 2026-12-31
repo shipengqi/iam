@@ -151,7 +151,7 @@ func newR12Fixture(t *testing.T) *r12Fixture {
 	router := handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Manager: manager,
 		Sessions: sessions, SessionIss: issuer,
-		SelfService: testsupport.StubSelfService(sessions, issuer, manager),
+		SelfService: testsupport.StubSelfService(sessions, issuer, completion, manager),
 		Keys:        oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
 		Completion:  completion, Challenges: challenges,
 		Issuer: "https://auth.example.com", Limiter: ratelimit.NewNoop(),

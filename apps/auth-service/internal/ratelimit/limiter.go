@@ -81,11 +81,14 @@ func NewNoop() *Limiter {
 
 // Allow 检查指定 key 在窗口内是否还允许请求。
 func (l *Limiter) Allow(ctx context.Context, scope, identity string) (bool, error) {
-	if l == nil || l.noop {
-		return true, nil
+	if l == nil {
+		return false, fmt.Errorf("ratelimit: limiter not configured")
 	}
 	policy, ok := l.policies[scope]
-	if !ok || policy.Limit <= 0 {
+	if !ok {
+		return false, fmt.Errorf("ratelimit: unknown scope %q", scope)
+	}
+	if l.noop || policy.Limit <= 0 {
 		return true, nil
 	}
 	if l.rdb == nil {
@@ -107,7 +110,7 @@ func (l *Limiter) Allow(ctx context.Context, scope, identity string) (bool, erro
 // Middleware 按 scope 对请求限流，identity 用客户端 IP（可由网关注入的 X-Forwarded-For 首段）。
 func (l *Limiter) Middleware(scope string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if l == nil || l.noop {
+		if l != nil && l.noop {
 			c.Next()
 			return
 		}

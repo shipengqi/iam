@@ -338,10 +338,6 @@ func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
 		tenantID, userID, session = subject.TenantID, subject.UserID, subject.Session
 	}
 	ctx := domain.WithTenant(req.Context(), tenantID)
-	if err := r.completion.CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorWebAuthn); err != nil {
-		response.Fail(c.Writer, err)
-		return
-	}
 	var (
 		options  any
 		ceremony string
@@ -356,6 +352,10 @@ func (r *WebAuthnRouter) registerBegin(c *gin.Context) {
 			return
 		}
 	} else {
+		if err := r.completion.CheckFactorAllowed(ctx, tenantID, userID, domain.OrgMFAFactorWebAuthn); err != nil {
+			response.Fail(c.Writer, err)
+			return
+		}
 		options, ceremony, err = r.manager.BeginRegistration(ctx, tenantID, userID)
 		if err != nil {
 			response.Fail(c.Writer, waError(err))
@@ -424,10 +424,6 @@ func (r *WebAuthnRouter) registerFinish(c *gin.Context) {
 		return
 	}
 	ctx := domain.WithTenant(req.Context(), subject.TenantID)
-	if err := r.completion.CheckFactorAllowed(ctx, subject.TenantID, subject.UserID, domain.OrgMFAFactorWebAuthn); err != nil {
-		response.Fail(c.Writer, err)
-		return
-	}
 	// 普通已登录会话路径：凭据写入、代际递增与注册审计在同一事务提交，
 	// 随后轮换当前会话到新代际；受限首登/恢复（mfa_token）仍走上方独立分支。
 	done, err := r.selfService.FinishPasskeyRegistration(

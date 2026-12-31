@@ -334,15 +334,16 @@ func newWebAuthnRouterWithLimiter(t *testing.T, limiter *ratelimit.Limiter,
 	}
 	sessions := sso.NewMemoryStore()
 	sessionIss := sessionissue.NewStub(sessions)
+	completion := testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
+		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
+		tenantadmission.NewStubAdmission()).Completion()
 	return handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 		Surface: httpsurface.New(httpsurface.Deps{}), Manager: manager, Sessions: sessions,
 		SessionIss:  sessionIss,
-		SelfService: testsupport.StubSelfService(sessions, sessionIss, manager),
+		SelfService: testsupport.StubSelfService(sessions, sessionIss, completion, manager),
 		Keys:        oidc.NewKeyManager("iss", oidc.NewTestGate(nil, nil, nil, "")),
-		Completion: testsupport.AuthUsecase(newMemStore(), newMemStore(), captcha.NewMemoryStore(),
-			lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention),
-			tenantadmission.NewStubAdmission()).Completion(),
-		Limiter: limiter,
+		Completion:  completion,
+		Limiter:     limiter,
 	})
 }
 

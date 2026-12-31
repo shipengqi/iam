@@ -2,15 +2,12 @@ package handler
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
-	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
-	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
 
@@ -111,37 +108,3 @@ func TestMFAOrdinaryCompletionKeepsOriginalGeneration(t *testing.T) {
 }
 
 // R14：会话路径确认认证器递增代际后，轮换当前会话并清理同用户旧代际会话记录。
-func TestMFASessionConfirmationRotatesAndPrunesStaleSessions(t *testing.T) {
-	f := newCompletionFixture(t)
-	ctx := context.Background()
-	baseCtx := domain.WithCredentialVersion(
-		authn.WithContext(ctx, authn.NewContext("t_1", "u1", 1, time.Now().UTC(), authn.MethodPassword)), 1)
-	base, err := f.sessions.Create(baseCtx, "t_1", "u1", time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := f.sessions.Create(baseCtx, "t_1", "u1", time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.factors.onConfirm = func() { f.auth.user.CredentialVersion = 2 }
-	reissued, err := f.complete.ConfirmSession(ctx, base, "", "123456", false)
-	if err != nil {
-		t.Fatalf("ConfirmSession: %v", err)
-	}
-	if reissued.Issued.Session.ID == base.ID {
-		t.Fatal("confirmation must rotate the session token")
-	}
-	if reissued.Issued.Session.CredentialVersion != 2 {
-		t.Fatalf("new session generation = %d, want 2", reissued.Issued.Session.CredentialVersion)
-	}
-	if _, err := f.sessions.Get(ctx, "t_1", base.ID); !errors.Is(err, sso.ErrNoSession) {
-		t.Fatalf("previous session must be retired after confirmation, got %v", err)
-	}
-	if _, err := f.sessions.Get(ctx, "t_1", other.ID); !errors.Is(err, sso.ErrNoSession) {
-		t.Fatalf("stale-generation session record must be pruned, got %v", err)
-	}
-	if _, err := f.sessions.Get(ctx, "t_1", reissued.Issued.Session.ID); err != nil {
-		t.Fatalf("rotated session must be usable: %v", err)
-	}
-}

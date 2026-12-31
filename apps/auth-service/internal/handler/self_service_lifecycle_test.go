@@ -104,13 +104,14 @@ func TestSelfServicePasswordChangeAndResetLockoutClear(t *testing.T) {
 	ss := selfservice.New(selfservice.Deps{
 		Admission:       adm,
 		Policy:          uc,
+		Completion:      uc.Completion(),
 		Users:           users,
 		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
 		MFA:             mfaMgr,
 		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
 		Sessions:        sessions,
 		SessionIss:      issuer,
-		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+		Limiter:         ratelimit.NewNoop(),
 		Lockouts:        lock,
 		Brands:          tenantbranding.StaticReader{Config: tenantbranding.Default("t_1")},
 		Renderer:        mail.NewTemplateRenderer(),
@@ -238,13 +239,14 @@ func TestSelfServiceMfaStatusRegenerateAndDisable(t *testing.T) {
 	ss := selfservice.New(selfservice.Deps{
 		Admission:       adm,
 		Policy:          uc,
+		Completion:      uc.Completion(),
 		Users:           users,
 		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
 		MFA:             manager,
 		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
 		Sessions:        sessions,
 		SessionIss:      issuer,
-		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+		Limiter:         ratelimit.NewNoop(),
 	})
 	router := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		Challenges:  mfachallenge.NewMemoryStore(),
@@ -342,13 +344,14 @@ func TestSelfServiceMfaStatusRegenerateAndDisable(t *testing.T) {
 	ssReq := selfservice.New(selfservice.Deps{
 		Admission:       admReq,
 		Policy:          ucReq,
+		Completion:      ucReq.Completion(),
 		Users:           users,
 		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
 		MFA:             mgr2,
 		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
 		Sessions:        sessions,
 		SessionIss:      issuerReq,
-		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+		Limiter:         ratelimit.NewNoop(),
 	})
 	routerReq := testsupport.AuthRouter(ucReq, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		Challenges:  mfachallenge.NewMemoryStore(),
@@ -367,13 +370,14 @@ func TestSelfServiceMfaStatusRegenerateAndDisable(t *testing.T) {
 	ssOpt := selfservice.New(selfservice.Deps{
 		Admission:       adm,
 		Policy:          uc,
+		Completion:      uc.Completion(),
 		Users:           users,
 		PasswordHistory: passwordhistory.New(passwordhistory.NewMemoryStore()),
 		MFA:             mgr2,
 		Transactions:    selfservice.NewMemoryTransactions(notify.NewAuditor(&notify.NoopQueue{}), nil),
 		Sessions:        sessions,
 		SessionIss:      issuer,
-		StepUpBudget:    selfservice.NewLimiterBudget(ratelimit.NewNoop()),
+		Limiter:         ratelimit.NewNoop(),
 	})
 	routerOpt := testsupport.AuthRouter(uc, ratelimit.NewNoop(), testsupport.AuthRouterOptions{
 		Challenges:  mfachallenge.NewMemoryStore(),

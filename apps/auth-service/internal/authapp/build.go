@@ -225,6 +225,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	selfService := selfservice.New(selfservice.Deps{
 		Admission:       admission,
 		Policy:          authUC,
+		Completion:      authUC.Completion(),
 		Users:           userStore,
 		PasswordHistory: pwdHistory,
 		LeakChecker:     cfg.LeakChecker,
@@ -234,7 +235,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		Transactions:    selfservice.NewGormTransactions(store),
 		Sessions:        sessionStore,
 		SessionIss:      sessionIss,
-		StepUpBudget:    selfservice.NewLimiterBudget(limiter),
+		Limiter:         limiter,
 		Lockouts:        lockouts,
 		Brands:          brandReader,
 		Renderer:        mailRenderer,

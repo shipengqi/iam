@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/domain/recentauth"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -34,7 +35,7 @@ const (
 	MethodJIT          = "jit_provision"
 
 	// MaxAuthAge 是自助绑定所要求的「近期真实认证」窗口（项目选定值）。
-	MaxAuthAge = 5 * time.Minute
+	MaxAuthAge = recentauth.FederatedBindingWindow
 )
 
 var (
@@ -90,9 +91,9 @@ func RequireRecentAuth(ev Evidence) error {
 	if !ev.RequireRecentAuth {
 		return nil
 	}
-	now := time.Now()
-	if ev.CredentialVersion <= 0 || len(ev.Methods) == 0 || ev.AuthTime.IsZero() ||
-		ev.AuthTime.After(now.Add(time.Minute)) || now.Sub(ev.AuthTime) > MaxAuthAge {
+	if err := recentauth.RequireRecent(recentauth.Evidence{
+		CredentialVersion: ev.CredentialVersion, Methods: ev.Methods, AuthTime: ev.AuthTime,
+	}, time.Now(), recentauth.FederatedBindingWindow); err != nil {
 		return ErrReauthenticationRequired
 	}
 	return nil

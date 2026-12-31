@@ -80,11 +80,11 @@ func TestWebAuthnRegistrationEnforcesAllowedFactors(t *testing.T) {
 				Manager:     manager,
 				Sessions:    sessions,
 				SessionIss:  issuer,
-				SelfService: testsupport.StubSelfService(sessions, issuer, manager),
+				SelfService: testsupport.StubSelfService(sessions, issuer, comp, manager),
 				Keys:        oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, "")),
-				Completion: comp,
-				Issuer:     "https://auth.example.com",
-				Limiter:    ratelimit.NewNoop(),
+				Completion:  comp,
+				Issuer:      "https://auth.example.com",
+				Limiter:     ratelimit.NewNoop(),
 			})
 
 			for _, ep := range []struct {

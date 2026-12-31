@@ -40,7 +40,7 @@
 | `apps/auth-service` | OIDC/OAuth2、登录与 MFA、会话、撤销、联邦、验证码、RBAC 判定、gRPC 判定服务 | `platform`、`domain`、`rbac`、`proto`、`notify`、`sdk` |
 | `apps/admin-apiserver` | 管理 API、SCIM、组织/用户/应用/策略配置、审计查询、应用品牌 | `platform`、`domain`、`rbac`、`proto` |
 | `apps/worker` | 消费 MQ：审计、通知、Webhook 投递 | `platform`、`domain`、`notify` |
-| `packages/go/domain` | 纯领域类型与规则：实体、凭据代际、OIDC 策略等 | 标准库和极少量基础库 |
+| `packages/go/domain` | 纯领域类型与规则：实体、凭据代际、OIDC 策略、`recentauth` 近期认证门禁等 | 标准库和极少量基础库 |
 | `packages/go/rbac` | Casbin enforcer、条件判定、策略模型 | `domain` |
 | `packages/go/platform` | 基础设施适配：DB、Redis、MQ、outbox、审计链、邮件、短信、限流、UoW 等 | `domain`、`rbac` |
 | `packages/go/proto` | `auth.proto` 与生成的 gRPC 代码 | 无内部依赖 |
