@@ -80,6 +80,7 @@
 - **授权面真库/全链路**：000036/000037 在 PG/MySQL 双库实跑、demo-rp 全链路 e2e 仍未见完成记录（全局验收清单）。按 [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) 在真实 PG/Redis 环境复跑共享令牌决策链路：管理令牌不得访问其他资源 audience，跨租户不得回传身份，资源 scope 不足拒绝，撤销/停用即时生效，管理模式的 Platform Grant 不向资源模式开放。
 - **完整成员投影与成员分配验收**：在真实 PostgreSQL / MySQL（`B1_DB_DSN` / `B1_DB_DRIVER`）运行 `TestD2RealDependencies`，验证新增幂等、暂停成员不隐式恢复、替换结束旧生命周期并撤销其来源授权、失败不推进版本，以及事务内拒绝请求级缓存中的已撤销分配权限；在真实 auth/admin gRPC 与 Redis 下验证用户列表、详情、租户导出和组织列表/导出的 `locked_until` 一致，缺失或不可读状态返回 503，组织范围不查询或返回认证安全字段。规则见 [ADR-0001](adr/0001-separate-account-and-organization-membership.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)，真实环境结论回写 §15。
 - **数据范围与组织树权限边界真库验收**：在真实 PostgreSQL / MySQL（设置 `B1_DB_DSN` / `B1_DB_DRIVER`）下实跑 `TestDataScopeEnforcementRealDB` 与 `TestD1RealDependencies`，验证组织列表/子树 SQL 分页前过滤、已结束成员关系（`ended_at IS NULL`）隔离以及事务内撤权绕过请求级策略快照（[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)）。
+- **管理端单跳授权跨服务验收**：在真实 auth/admin gRPC 与 PostgreSQL / Redis 环境验证路径组织优先于 `X-Org-ID`、组织范围选择与可信资源属性、平台身份域和目标租户分离；每次管理请求只调用一次 `Authorize`，放行后数据范围门禁立即读取完整组织上下文，凭据失效/策略拒绝/状态不可用分别返回 401/403/503 且不进入业务处理。规则见 [ARCHITECTURE §6.3](ARCHITECTURE.md#63-策略内存化与同步机制已确认) 与 [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)。
 
 本地单测、内存 adapter、mock 与真库指定批次验收只能证明代码路径与已声明的边界，不证明外部系统行为。
 

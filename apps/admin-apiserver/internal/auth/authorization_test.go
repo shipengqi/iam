@@ -1,7 +1,7 @@
 package auth_test
 
 import (
-	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -9,122 +9,146 @@ import (
 	"github.com/gin-gonic/gin"
 	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/packages/go/domain"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
 )
 
-// dualChecker 同时实现组织维度与属性维度，用于验证 intent 分流只调用其中一种。
-type dualChecker struct {
-	allow     bool
-	orgCalls  []checkCall
-	attrCalls []abacCall
+func TestMiddlewareBindsOrgBeforeDownstream(t *testing.T) {
+	for _, tc := range []struct {
+		name, route, path, header, wantOrg string
+	}{
+		{"org detail", "/api/v1/orgs/:id", "/api/v1/orgs/org_path", "org_header", "org_path"},
+		{"org members", "/api/v1/orgs/:id/users", "/api/v1/orgs/org_path/users", "org_header", "org_path"},
+		{"org export", "/api/v1/orgs/:id/users/export", "/api/v1/orgs/org_path/users/export", "org_header", "org_path"},
+		{"header selector", "/api/v1/users/:id", "/api/v1/users/u2", "  org_header  ", "org_header"},
+		{"list selector", "/api/v1/orgs", "/api/v1/orgs", "org_header", "org_header"},
+		{"tenant scope", "/api/v1/users/:id", "/api/v1/users/u2", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := &fakeAuthorizer{resp: &authpb.AuthorizeResponse{
+				Allowed: true, TenantId: "approved_target", UserId: "verified_user",
+				IdentityTenantId: "platform", PlatformAuthority: true,
+				Roles: []string{"operator"}, PolicyVersion: 7,
+			}}
+			gin.SetMode(gin.TestMode)
+			e := gin.New()
+			e.Use(adminauth.New(v).Handler())
+			visited := false
+			// This represents the data scope gate, which must see complete context
+			// immediately after the single authorization middleware.
+			e.Use(func(c *gin.Context) {
+				visited = true
+				ctx := c.Request.Context()
+				org, _ := domain.OrgIDFromContext(ctx)
+				tenant, _ := domain.TenantIDFromContext(ctx)
+				user, _ := domain.UserIDFromContext(ctx)
+				identityTenant, _ := domain.IdentityTenantIDFromContext(ctx)
+				if org != tc.wantOrg || tenant != "approved_target" || user != "verified_user" ||
+					identityTenant != "platform" || !domain.HasPlatformAuthority(ctx) {
+					t.Fatalf("context org=%q tenant=%q user=%q identity=%q platform=%v",
+						org, tenant, user, identityTenant, domain.HasPlatformAuthority(ctx))
+				}
+				if c.GetString(adminauth.CtxUserID) != user || c.GetString(adminauth.CtxIdentityTenantID) != identityTenant ||
+					!c.GetBool(adminauth.CtxPlatformAuthority) || c.GetInt64(adminauth.CtxPolicyVersion) != 7 {
+					t.Fatal("Gin context does not match authoritative identity")
+				}
+				c.Next()
+			})
+			e.GET(tc.route, func(c *gin.Context) { c.Status(http.StatusOK) })
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer signed-jwt")
+			req.Header.Set("X-Org-ID", tc.header)
+			req.Header.Set("X-Tenant-ID", "candidate_target")
+			// Previously bound values must not survive the authoritative decision.
+			ctx := domain.WithOrg(domain.WithUser(req.Context(), "spoofed_user"), "stale_org")
+			req = req.WithContext(domain.WithTenant(ctx, "spoofed_tenant"))
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, req)
+			if w.Code != http.StatusOK || !visited || v.calls != 1 {
+				t.Fatalf("status=%d downstream=%v calls=%d body=%s", w.Code, visited, v.calls, w.Body.String())
+			}
+			if v.gotReq.GetOrgId() != tc.wantOrg || v.gotReq.GetTenantId() != "candidate_target" {
+				t.Fatalf("Authorize target = %+v", v.gotReq)
+			}
+		})
+	}
 }
 
-func (d *dualChecker) CheckInOrg(_ context.Context, tenantID, subject, orgID, resource, action string) (bool, error) {
-	d.orgCalls = append(d.orgCalls, checkCall{tenantID, subject, orgID, resource, action})
-	return d.allow, nil
-}
-
-func (d *dualChecker) CheckWithAttributes(_ context.Context, tenantID, subject, orgID, resource, action string, attrs map[string]any) (bool, error) {
-	d.attrCalls = append(d.attrCalls, abacCall{tenantID, subject, orgID, resource, action, attrs})
-	return d.allow, nil
-}
-
-func newIntentEngine(checker adminauth.Authorizer, intent adminauth.AuthorizationIntent) *gin.Engine {
+func TestMiddlewarePassesTrustedAttributesInSingleHop(t *testing.T) {
+	v := &fakeAuthorizer{resp: allowedResp("tenant_admin")}
 	gin.SetMode(gin.TestMode)
 	e := gin.New()
-	e.Use(func(c *gin.Context) {
-		ctx := domain.WithTenant(domain.WithUser(context.Background(), "u1"), "t_1")
-		c.Request = c.Request.WithContext(ctx)
-		c.Set(adminauth.CtxUserID, "u1")
-		c.Next()
-	})
-	e.Use(adminauth.RequireAuthorization(checker, intent))
+	e.Use(adminauth.New(v).Handler())
 	e.GET("/api/v1/users/:id", func(c *gin.Context) { c.Status(http.StatusOK) })
-	return e
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/users/u2?limit=10", nil)
+	req.RemoteAddr = "192.0.2.10:1234"
+	req.Header.Set("Authorization", "Bearer jwt")
+	req.Header.Set("X-Resource-Owner", "u1")
+	req.Header.Set("X-Tenant-ID", "spoofed")
+	req.Header.Set("X-Org-ID", "org1")
+	req.Header["X-Example"] = []string{"first", "second"}
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || v.calls != 1 {
+		t.Fatalf("status=%d calls=%d body=%s", w.Code, v.calls, w.Body.String())
+	}
+	for key, want := range map[string]string{
+		"request.path": "/api/v1/users/u2", "request.method": "get", "env.remote_ip": "192.0.2.10",
+		"resource.owner_id": "u2", "request.owner_claim": "u1", "headers.x_tenant_id": "spoofed",
+		"headers.x_org_id": "org1", "headers.authorization": "Bearer jwt", "headers.x_example": "first",
+	} {
+		if got := v.gotReq.GetAttrs()[key]; got != want {
+			t.Errorf("attribute %q = %q, want %q", key, got, want)
+		}
+	}
+	if v.gotReq.GetPermissionResource() != "user:read" || v.gotReq.GetPermissionAction() != "read" {
+		t.Fatalf("permission = %+v", v.gotReq)
+	}
 }
 
-func TestRequireAuthorizationDispatchesByIntent(t *testing.T) {
+func TestMiddlewareRejectsBeforeDownstream(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		intent adminauth.AuthorizationIntent
+		resp   *authpb.AuthorizeResponse
+		err    error
+		status int
 	}{
-		{"org-only", adminauth.IntentOrgOnly},
-		{"attributes", adminauth.IntentAttributes},
+		{"denied superadmin", &authpb.AuthorizeResponse{UserId: "u1", TenantId: "t1", Roles: []string{adminauth.RoleSuperAdmin}}, nil, http.StatusForbidden},
+		{"missing user", &authpb.AuthorizeResponse{Allowed: true, TenantId: "t1"}, nil, http.StatusUnauthorized},
+		{"missing tenant", &authpb.AuthorizeResponse{Allowed: true, UserId: "u1"}, nil, http.StatusUnauthorized},
+		{"nil response", nil, nil, http.StatusUnauthorized},
+		{"error despite allow", &authpb.AuthorizeResponse{Allowed: true, UserId: "u1", TenantId: "t1", ErrorCode: "FORBIDDEN"}, nil, http.StatusForbidden},
+		{"transport error", allowedResp(), errors.New("unavailable"), http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checker := &dualChecker{allow: true}
+			v := &fakeAuthorizer{resp: tc.resp, err: tc.err}
+			gin.SetMode(gin.TestMode)
+			e := gin.New()
+			e.Use(adminauth.New(v).Handler())
+			e.Use(func(c *gin.Context) { t.Fatal("rejected request reached downstream") })
+			e.GET("/api/v1/users/:id", func(c *gin.Context) { c.Status(http.StatusOK) })
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/users/u2", nil)
+			req.Header.Set("Authorization", "Bearer jwt")
+			req.Header.Set("X-Org-ID", "org1")
 			w := httptest.NewRecorder()
-			newIntentEngine(checker, tc.intent).ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/users/u2", nil))
-			if w.Code != http.StatusOK {
-				t.Fatalf("status = %d", w.Code)
-			}
-			if tc.intent == adminauth.IntentOrgOnly {
-				if len(checker.orgCalls) != 1 || len(checker.attrCalls) != 0 {
-					t.Fatalf("org-only intent must call CheckInOrg exactly once: org=%d attr=%d",
-						len(checker.orgCalls), len(checker.attrCalls))
-				}
-				return
-			}
-			if len(checker.attrCalls) != 1 || len(checker.orgCalls) != 0 {
-				t.Fatalf("attribute intent must call CheckWithAttributes exactly once: org=%d attr=%d",
-					len(checker.orgCalls), len(checker.attrCalls))
-			}
-			if checker.attrCalls[0].attrs["request.path"] != "/api/v1/users/u2" {
-				t.Fatalf("attrs not populated: %+v", checker.attrCalls[0].attrs)
+			e.ServeHTTP(w, req)
+			if w.Code != tc.status || v.calls != 1 {
+				t.Fatalf("status=%d calls=%d body=%s", w.Code, v.calls, w.Body.String())
 			}
 		})
 	}
 }
 
-// 未知 intent 必须走属性维度（多判不放过），不能退化为只做组织判定。
-func TestRequireAuthorizationUnknownIntentFailsClosed(t *testing.T) {
-	checker := &dualChecker{allow: true}
-	w := httptest.NewRecorder()
-	newIntentEngine(checker, adminauth.AuthorizationIntent(99)).ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/users/u2", nil))
-	if w.Code != http.StatusOK || len(checker.attrCalls) != 1 || len(checker.orgCalls) != 0 {
-		t.Fatalf("status = %d, org=%d attr=%d", w.Code, len(checker.orgCalls), len(checker.attrCalls))
-	}
-}
-
-// 同一份编排下，两种意图的 org 解析优先级必须一致（头 > :org_id > /api/v1/orgs/:id）。
-func TestAuthorizationSharesOrgResolutionAcrossIntents(t *testing.T) {
+func TestMiddlewareRejectsUndeclaredRouteWithoutRPC(t *testing.T) {
+	v := &fakeAuthorizer{resp: allowedResp()}
 	gin.SetMode(gin.TestMode)
-	build := func(mw gin.HandlerFunc) *gin.Engine {
-		e := gin.New()
-		e.Use(func(c *gin.Context) {
-			ctx := domain.WithTenant(domain.WithUser(context.Background(), "u1"), "t_1")
-			c.Request = c.Request.WithContext(ctx)
-			c.Set(adminauth.CtxUserID, "u1")
-			c.Next()
-		})
-		e.Use(mw)
-		e.GET("/api/v1/orgs/:id/users", func(c *gin.Context) { c.Status(http.StatusOK) })
-		return e
-	}
-	for _, tc := range []struct {
-		name string
-		mw   func(*dualChecker) gin.HandlerFunc
-	}{
-		{"org-only", func(d *dualChecker) gin.HandlerFunc { return adminauth.RequireOrgPermission(d) }},
-		{"attributes", func(d *dualChecker) gin.HandlerFunc { return adminauth.RequireABACPermission(d) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			checker := &dualChecker{allow: true}
-			req := httptest.NewRequest("GET", "/api/v1/orgs/org_path/users", nil)
-			req.Header.Set("X-Org-ID", "org_header")
-			w := httptest.NewRecorder()
-			build(tc.mw(checker)).ServeHTTP(w, req)
-			if w.Code != http.StatusOK {
-				t.Fatalf("status = %d", w.Code)
-			}
-			got := ""
-			if len(checker.orgCalls) == 1 {
-				got = checker.orgCalls[0].orgID
-			} else if len(checker.attrCalls) == 1 {
-				got = checker.attrCalls[0].orgID
-			}
-			if got != "org_path" {
-				t.Fatalf("org id = %q, want trusted path target", got)
-			}
-		})
+	e := gin.New()
+	e.Use(adminauth.New(v).Handler())
+	e.GET("/undeclared", func(c *gin.Context) { t.Fatal("undeclared route reached handler") })
+	req := httptest.NewRequest(http.MethodGet, "/undeclared", nil)
+	req.Header.Set("Authorization", "Bearer jwt")
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || v.calls != 0 {
+		t.Fatalf("status=%d calls=%d body=%s", w.Code, v.calls, w.Body.String())
 	}
 }

@@ -53,8 +53,8 @@ type identityMappingWriter interface {
 // RouterDeps is the complete construction interface of the admin HTTP module.
 // Every service behind a declared route is required here; a missing one is a
 // composition error discovered at startup, not a per-request nil branch.
-// Auth and ABACChecker are transport policies: nil disables the middleware for
-// local tests, while production composition always supplies both. Before is
+// Auth delegates authentication and authorization in one hop: nil disables the
+// middleware for local tests, while production always supplies it. Before is
 // the test-only seam for installing a trusted identity context.
 type RouterDeps struct {
 	Before           []gin.HandlerFunc
@@ -77,7 +77,6 @@ type RouterDeps struct {
 	IdentityMappings identityMappingWriter
 	Scopes           datascope.ScopeResolver
 	Auth             adminauth.AuthorizeClient
-	ABACChecker      adminauth.AttributeChecker
 }
 
 func NewRouter(deps RouterDeps) *Router {
@@ -118,9 +117,6 @@ func NewRouter(deps RouterDeps) *Router {
 	}
 	if deps.Auth != nil {
 		r.engine.Use(adminauth.New(deps.Auth).Handler())
-	}
-	if deps.ABACChecker != nil {
-		r.engine.Use(adminauth.RequireABACPermission(deps.ABACChecker))
 	}
 	r.engine.Use(func(c *gin.Context) {
 		id := c.GetHeader("Idempotency-Key")

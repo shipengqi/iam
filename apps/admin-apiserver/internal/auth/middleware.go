@@ -72,6 +72,7 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			forbid(c, "permission for route is not declared")
 			return
 		}
+		orgID := requestOrgID(c)
 		ctx, cancel := context.WithTimeout(c.Request.Context(), m.timeout)
 		defer cancel()
 		// transport path 保留给平台授权分支；策略对象由显式语义权限坐标承载，
@@ -81,8 +82,8 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 			TenantId:           requestTargetTenant(c),
 			Resource:           c.FullPath(),
 			Action:             strings.ToLower(c.Request.Method),
-			OrgId:              requestOrgID(c),
-			Attrs:              flattenAttrs(requestAttributes(c)),
+			OrgId:              orgID,
+			Attrs:              requestAttributes(c),
 			PermissionResource: permission.Resource,
 			PermissionAction:   permission.Action,
 		})
@@ -118,13 +119,10 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		c.Set(CtxIdentityTenantID, resp.GetIdentityTenantId())
 		c.Set(CtxPlatformAuthority, resp.GetPlatformAuthority())
 
-		// 把判定结果放进 request context 供下游 checker 读取（一跳合并后不再发 RPC）。
-		ctxReq := WithDecision(c.Request.Context(), Decision{
-			Allowed: true, TenantID: resp.GetTenantId(), Subject: resp.GetUserId(),
-			OrgID: requestOrgID(c), Resource: permission.Resource, Action: permission.Action,
-		})
-		ctxReq = domain.WithTenant(ctxReq, resp.GetTenantId())
+		// 仅在权威授权成功后绑定完整上下文，数据范围门禁与 handler 无需再次授权。
+		ctxReq := domain.WithTenant(c.Request.Context(), resp.GetTenantId())
 		ctxReq = domain.WithUser(ctxReq, resp.GetUserId())
+		ctxReq = domain.WithOrg(ctxReq, orgID)
 		ctxReq = domain.WithIdentityTenant(ctxReq, resp.GetIdentityTenantId())
 		ctxReq = domain.WithPlatformAuthority(ctxReq, resp.GetPlatformAuthority())
 		c.Request = c.Request.WithContext(ctxReq)
@@ -195,4 +193,9 @@ func failUnavailable(c *gin.Context, code, message string) {
 	response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, message,
 		map[string]any{"error_code": code}))
 	c.Abort()
+}
+
+func forbid(c *gin.Context, message string) {
+	c.Abort()
+	response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden, message, nil))
 }

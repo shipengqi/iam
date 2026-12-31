@@ -9,12 +9,13 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
 	"github.com/iam-platform/iam/packages/go/domain"
+	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"github.com/iam-platform/iam/packages/go/rbac"
+	"google.golang.org/grpc"
 )
 
 type abacTestStore struct {
@@ -36,10 +37,27 @@ func (s *abacTestStore) LoadRoleHierarchy(context.Context, string) (*rbac.RoleHi
 	return rbac.NewRoleHierarchy(nil), nil
 }
 
+// enforcerAuthorizer exercises the same single-hop seam as production while
+// keeping policy CRUD tests independent of a running auth-service.
+type enforcerAuthorizer struct{ engine *rbac.Enforcer }
+
+func (a enforcerAuthorizer) Authorize(ctx context.Context, req *authpb.AuthorizeRequest, _ ...grpc.CallOption) (*authpb.AuthorizeResponse, error) {
+	attrs := make(map[string]any, len(req.GetAttrs()))
+	for key, value := range req.GetAttrs() {
+		attrs[key] = value
+	}
+	allowed, err := a.engine.CheckWithAttributes(ctx, "t_abac", "u1", req.GetOrgId(),
+		req.GetPermissionResource(), req.GetPermissionAction(), attrs)
+	return &authpb.AuthorizeResponse{
+		Allowed: allowed, TenantId: "t_abac", IdentityTenantId: "t_abac", UserId: "u1",
+	}, err
+}
+
 func abacRequest(router http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tenant-ID", "t_abac")
+	req.Header.Set("Authorization", "Bearer policy-manager-token")
 	req = req.WithContext(domain.WithTenant(domain.WithUser(req.Context(), "u1"), "t_abac"))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -50,17 +68,10 @@ func TestABACPolicyEndpointsAndEventPublication(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := repository.NewMemoryABACPolicyStore()
 	engine := rbac.New(&abacTestStore{MemoryABACPolicyStore: repo})
-	// 管理端点由 superadmin 操作；策略判定直接调用 Enforcer 验证。
+	// 管理端点走单跳授权；策略内容由 Enforcer 验证。
 	deps := fullRouterDeps(nil, nil, nil, nil, nil)
 	deps.ABACSvc = service.NewABACService(repo)
-	deps.ABACChecker = engine
-	deps.Before = []gin.HandlerFunc{func(c *gin.Context) {
-		ctx := domain.WithTenant(domain.WithUser(c.Request.Context(), "u1"), "t_abac")
-		c.Request = c.Request.WithContext(ctx)
-		c.Set(adminauth.CtxUserID, "u1")
-		c.Set(adminauth.CtxRoles, []string{adminauth.RoleSuperAdmin})
-		c.Next()
-	}}
+	deps.Auth = enforcerAuthorizer{engine: engine}
 	router := handler.NewRouter(deps)
 
 	body := `{"name":"owner-get","effect":"allow","resource":"/api/v1/orders/*","action":"get","conditions":{"attr":"resource.owner_id","op":"eq","value":"${user.id}"},"priority":10,"enabled":true}`

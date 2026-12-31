@@ -343,7 +343,7 @@ user_orgs(tenant_id, user_id, org_id, is_primary)   -- 用户可属多部门，�
 管理端不直连 broker；审计与策略失效经事务 outbox 交给 worker relay 发布。同事务 outbox、worker relay、幂等消费、临时提示队列及审计链头事务见 [ADR-0011](adr/0011-transactional-events-and-authoritative-policy.md)。MQ 用于传播及任务交付，不承担即时收回的唯一真相；实现见 [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md) / [F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md) 契约，真实 broker 故障验收仍属 [TODO P1-B](TODO.md)。
 
 - auth-service 的 `internal/policysnapshot` 与 `rbac.Enforcer` 集中处理策略，快照按租户版本对账并在失效时重载；判定路径每次确认权威 `policy_version`。
-- admin-apiserver 经 gRPC 委托 auth-service 判定，自身不保存策略真相；数据范围、目标租户与成员投影按 D1/D2 契约执行。
+- admin-apiserver 的 `internal/auth.Middleware` 一次解析路由语义权限、目标组织与请求属性，经单跳 gRPC 委托 auth-service 判定并复核独立平台授权；成功后直接绑定目标租户、主体、身份域、平台授权与组织上下文，再进入数据范围门禁。管理端自身不保存策略真相；数据范围、目标租户与成员投影按 D1/D2 契约执行。
 - 角色、目录、成员与组织写路径在同一 `uow.Change` 中递增 `policy_version` 并写 outbox（ADR-0011）；MQ 只传播失效提示，消息丢失由版本对账兜底。
 - 租户权威行锁按需获取：`uow` 仅在策略变更（含 `ExecuteWhen`）、`OperationID` 幂等回执或显式 `Serialize` 事务中锁 `tenants` 行，普通审计写只读租户行，不串行化同租户写入；Worker 投递计划改为按事件锁定 `consumer_receipts` 收据行（同事件串行、不同事件并发），空目标且已有匹配收据、无待重试记录时只读跳过，遗留 pending/failed/unknown 记录仍进入计划取消。
 - 运营状态保留清理由 worker 定期分批执行（默认保留 30 天）：仅删除已发布且无未完成投递的 outbox 事件、终态投递记录、保留期外的消费收据与操作回执；未发布 outbox、可重试投递及其原始事件和收据不被清理。审计事实与哈希链保留在 `audit_logs`/检查点，不随运营状态清理；保留期同时是操作幂等与旧消息重放窗口，详见 [F2 §4](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)。
@@ -511,6 +511,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 联邦登录分域回跳与一次性继续授权 | 已实现，真实分域浏览器待验收 | [C4 §9](contracts/C4-FEDERATED-BINDING-CONTRACT.md)、§4.2；可信回跳/开放重定向、回调标记与 pages-web 继续授权回归 |
 | RBAC（组织维度、deny 优先、SoD、组→角色、受控委派） | 已验收 | [ADR-0003](adr/0003-controlled-role-delegation.md)、[ADR-0012](adr/0012-group-role-bindings.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md) |
 | 独立平台管理域与跨租户目标 | 已实现，外部部署待验收 | [ADR-0002](adr/0002-independent-platform-administration.md) |
+| 管理端单跳授权与完整上下文绑定 | 已实现，外部验收待 | §6.3、[ADR-0002](adr/0002-independent-platform-administration.md)、[D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)；单层中间件的组织优先级、可信属性、身份/目标分离与拒绝路径通过本地回归，跨服务验收见 [TODO P1-B](TODO.md) |
 | 数据范围、完整成员视图与成员分配模块 | 已实现，外部验收待 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[ADR-0001](adr/0001-separate-account-and-organization-membership.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)；成员服务统一列表/详情/导出的锁定状态投影与成员关系读写，分配事务复核当前权限，`authhost` 统一远端锁定状态、解锁与邮箱验证适配；全路由、真库与跨服务验收见 [TODO P1-B](TODO.md) |
 | 管理端事务事件接线 | 已实现，外部验收待 | [ADR-0011](adr/0011-transactional-events-and-authoritative-policy.md)、[G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md)、§6.3；管理端启动不依赖 broker，审计与策略失效统一经事务 outbox；本地装配与事务回归覆盖，真实部署见 [TODO P1-B](TODO.md) |
 | 事件 outbox、审计链、通知与 Webhook | 已实现，真实 broker/HA 待验收 | [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md)、[F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（Webhook 仅开放可投递事件矩阵；租户锁按需获取与投递收据行锁见 §6.3） |

@@ -159,7 +159,7 @@ func Build(infra Infra) (*App, error) {
 
 	adminRouter := handler.NewRouter(handler.RouterDeps{
 		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc, MemberSvc: memberSvc,
-		ABACSvc: abacSvc, ABACChecker: internalauth.NewContextChecker(),
+		ABACSvc:      abacSvc,
 		RBACAdminSvc: rbacSvc, GroupGrantSvc: groupGrantSvc, AppSvc: appSvc, AnalyticsSvc: analyticsSvc, PendingSvc: pendingSvc,
 		AuditSvc: auditSvc, WebhookSvc: webhookSvc, BrandingSvc: brandingSvc,
 		AppBrandingSvc: appBrandingSvc, IdPSvc: idpSvc, SCIMTokenSvc: tokenSvc,

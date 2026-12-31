@@ -90,6 +90,7 @@ cli ─────────────> platform
 
 - **管理端写路径**：`console-web` → `admin-apiserver` HTTP → 同事务 `uow` 写 PostgreSQL 与 outbox → `worker` relay → MQ → 消费者。管理端不直连 broker；审计与策略失效只经事务 outbox 发布。
 - **管理端判定**：`admin-apiserver` → `auth-service` gRPC（`Authorize`、`ValidateToken`、`GetSession`、`ClearLockout`、`CheckUsers`、`RevokeUserTokens`），不保存策略真相。
+  `internal/auth.Middleware` 一次解析路由权限、目标组织和请求属性，单跳授权成功后直接绑定完整身份与组织上下文，再进入数据范围门禁。
 - **托管登录**：`pages-web` → `auth-service` HTTP（`/oauth2/*`、MFA、会话）→ PostgreSQL / Redis。
 - **第三方接入**：`demo-rp` → `@iam/sdk-js` → `auth-service` 授权码流程；资源端 → Go SDK → `POST /oauth2/authorize-check` 或 gRPC。
 - **会话与一次性状态**：Session、Refresh Token、授权码、PAR、限流计数在 Redis；关系数据在 PostgreSQL/MySQL。

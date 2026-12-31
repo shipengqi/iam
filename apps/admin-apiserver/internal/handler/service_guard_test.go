@@ -6,11 +6,9 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	adminauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
-	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/rbac"
 )
@@ -69,14 +67,7 @@ func TestABACCreateIsNormalizedByService(t *testing.T) {
 	engine := rbac.New(&abacTestStore{MemoryABACPolicyStore: repo})
 	deps := fullRouterDeps(nil, nil, nil, nil, nil)
 	deps.ABACSvc = service.NewABACService(repo)
-	deps.ABACChecker = engine
-	deps.Before = []gin.HandlerFunc{func(c *gin.Context) {
-		ctx := domain.WithTenant(domain.WithUser(c.Request.Context(), "u1"), "t_abac")
-		c.Request = c.Request.WithContext(ctx)
-		c.Set(adminauth.CtxUserID, "u1")
-		c.Set(adminauth.CtxRoles, []string{adminauth.RoleSuperAdmin})
-		c.Next()
-	}}
+	deps.Auth = enforcerAuthorizer{engine: engine}
 	router := handler.NewRouter(deps)
 
 	w := abacRequest(router, http.MethodPost, "/api/v1/abac-policies",

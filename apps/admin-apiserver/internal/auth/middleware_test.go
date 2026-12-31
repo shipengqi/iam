@@ -21,10 +21,12 @@ type fakeAuthorizer struct {
 	err  error
 	// 记录调用入参：证明 resource/action/token 由 middleware 构造。
 	gotReq *authpb.AuthorizeRequest
+	calls  int
 }
 
 func (f *fakeAuthorizer) Authorize(_ context.Context, in *authpb.AuthorizeRequest, _ ...grpc.CallOption) (*authpb.AuthorizeResponse, error) {
 	f.gotReq = in
+	f.calls++
 	return f.resp, f.err
 }
 
@@ -233,16 +235,15 @@ func TestMiddlewareClassifiesStateAndLifecycleCodes(t *testing.T) {
 }
 
 // TestMiddlewarePassesTokenAndRouteToAuthorize 证明 middleware 把 token 与 transport
-// path 交给 auth-service，并在 attrs 中携带语义权限码；context 下游只读语义坐标。
+// path 与显式语义权限坐标交给 auth-service。
 func TestMiddlewarePassesTokenAndRouteToAuthorize(t *testing.T) {
 	v := &fakeAuthorizer{resp: allowedResp("tenant_admin")}
 	gin.SetMode(gin.TestMode)
 	e := gin.New()
 	e.Use(adminauth.New(v).Handler())
 	e.GET("/api/v1/orgs", func(c *gin.Context) {
-		decision, _ := adminauth.DecisionFromContext(c.Request.Context())
 		c.JSON(http.StatusOK, gin.H{
-			"token": c.GetString(adminauth.CtxToken), "resource": decision.Resource, "action": decision.Action,
+			"token": c.GetString(adminauth.CtxToken),
 		})
 	})
 
@@ -255,15 +256,13 @@ func TestMiddlewarePassesTokenAndRouteToAuthorize(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
 	var got struct {
-		Token    string `json:"token"`
-		Resource string `json:"resource"`
-		Action   string `json:"action"`
+		Token string `json:"token"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Token != "signed-jwt" || got.Resource != "org:read" || got.Action != "read" {
-		t.Fatalf("decision = %+v", got)
+	if got.Token != "signed-jwt" || v.calls != 1 {
+		t.Fatalf("token = %q, Authorize calls = %d", got.Token, v.calls)
 	}
 	// 必须断言真正发给 auth-service 的请求：gin ctx 里的 token 正确不代表
 	// Authorize RPC 收到了它（身份由 auth-service 从 RPC token 解析）。
