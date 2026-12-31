@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/outbox"
 )
@@ -76,9 +76,9 @@ func TestF2ProductionDeliveryAndCheckpoint(t *testing.T) {
 	waitF2(t, 20*time.Second, "audit row and receipt", func() bool {
 		var count int64
 		_ = gdb.Model(&domain.AuditLog{}).Where("event_id = ?", envelope.ID).Count(&count).Error
-		var receipt consumer.ConsumerReceipt
+		var receipt deliveryledger.ConsumerReceipt
 		_ = gdb.First(&receipt, "event_id = ?", envelope.ID).Error
-		return count == 1 && receipt.Status == consumer.ReceiptAudited
+		return count == 1 && receipt.Status == deliveryledger.ReceiptAudited
 	})
 	var auditRow domain.AuditLog
 	if err := gdb.First(&auditRow, "event_id = ?", envelope.ID).Error; err != nil {
@@ -93,7 +93,7 @@ func TestF2ProductionDeliveryAndCheckpoint(t *testing.T) {
 		t.Fatalf("chain verify head=%+v err=%v", head, err)
 	}
 
-	deliveries := consumer.NewDeliveryStore(store)
+	deliveries := deliveryledger.NewDeliveryStore(store)
 	waitF2(t, 20*time.Second, "two delivery records", func() bool {
 		records, err := deliveries.Records(ctx, tenant, envelope.ID)
 		return err == nil && len(records) == 2
@@ -106,7 +106,7 @@ func TestF2ProductionDeliveryAndCheckpoint(t *testing.T) {
 			return false
 		}
 		for _, record := range current {
-			if record.Status == consumer.DeliveryPending {
+			if record.Status == deliveryledger.DeliveryPending {
 				return false
 			}
 		}
@@ -117,9 +117,9 @@ func TestF2ProductionDeliveryAndCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, record := range records {
-		want := consumer.DeliverySucceeded
+		want := deliveryledger.DeliverySucceeded
 		if record.Target == "f2p_fail_"+tenant {
-			want = consumer.DeliveryFailed
+			want = deliveryledger.DeliveryFailed
 		}
 		if record.Status != want {
 			t.Fatalf("delivery %s status=%s want %s", record.Target, record.Status, want)
@@ -150,7 +150,7 @@ func TestF2ProductionDeliveryAndCheckpoint(t *testing.T) {
 	// broker. The successful target must not be called a second time.
 	waitF2(t, 10*time.Second, "failed target retry window", func() bool {
 		for _, record := range records {
-			if record.Status == consumer.DeliveryFailed {
+			if record.Status == deliveryledger.DeliveryFailed {
 				return !record.NextAttemptAt.After(time.Now().UTC())
 			}
 		}
@@ -173,7 +173,7 @@ func TestF2ProductionDeliveryAndCheckpoint(t *testing.T) {
 		t.Fatalf("records after replay=%d err=%v", len(records), err)
 	}
 	for _, record := range records {
-		if record.Status != consumer.DeliverySucceeded {
+		if record.Status != deliveryledger.DeliverySucceeded {
 			t.Fatalf("final delivery %s status=%s", record.Target, record.Status)
 		}
 	}

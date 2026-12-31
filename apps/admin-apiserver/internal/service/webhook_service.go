@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/netguard"
 	"github.com/iam-platform/iam/packages/go/platform/outbox"
@@ -48,7 +49,7 @@ type webhookStore interface {
 	List(ctx context.Context) ([]domain.Webhook, error)
 	Update(ctx context.Context, hook *domain.Webhook) error
 	Delete(ctx context.Context, id string) error
-	DeliveryRecords(ctx context.Context, id string, limit int) ([]repository.DeliveryRecord, error)
+	DeliveryRecords(ctx context.Context, id string, limit int) ([]deliveryledger.DeliveryRecord, error)
 }
 
 // webhookPublisher 是 outbox 的最小发布面：只把事件持久化进 outbox，
@@ -80,25 +81,6 @@ func NewWebhookService(repo *repository.GormWebhookRepository, store *db.Store) 
 
 func newWebhookService(repo webhookStore, publisher webhookPublisher) *WebhookService {
 	return &WebhookService{repo: repo, writer: publisher}
-}
-
-// webhookTestDelivery 是 mq.EventWebhook 的投递载荷，与 worker 侧
-// consumer.WebhookDelivery 同形。它只引用订阅 ID：签名密钥由 worker 在投递时
-// 从 webhooks 表解密，明文密钥不允许写进 outbox_events 或 MQ。
-type webhookTestDelivery struct {
-	WebhookID string   `json:"webhook_id"`
-	Event     mq.Event `json:"event"`
-}
-
-// allowedEventTypes 是订阅事件的白名单：只包含 worker 通用 fanout 实际投递的
-// 审计/业务事件与显式测试投递。policy.changed 只供 auth-service 策略提示，
-// user.changed、branding.changed、jwks.rotated 不属于支持的事件类型，
-// notification.send 只发送邮件/短信且含敏感正文，均不向 Webhook 开放。
-// 事件矩阵见 docs/contracts/F2-DELIVERY-RECEIPT-CONTRACT.md §3。
-var allowedEventTypes = map[string]bool{
-	mq.EventAuditLogged:   true,
-	mq.EventDomainChanged: true,
-	mq.EventWebhook:       true,
 }
 
 // validateWebhookURL 经 platform/netguard.ValidateURL 拒绝非 https、userinfo、保留后缀、
@@ -136,29 +118,9 @@ func (s *WebhookService) validateEvents(events []string) ([]string, error) {
 	}
 	out := make([]string, 0, len(events))
 	seen := map[string]bool{}
-	for _, e := range events {
-		e = strings.TrimSpace(e)
-		if e == "*" {
-			if !seen[e] {
-				out = append(out, e)
-				seen[e] = true
-			}
-			continue
-		}
-		// 支持 audit.* / user.* / domain.* 这类前缀订阅，前缀必须匹配至少一个白名单事件。
-		if strings.HasSuffix(e, ".*") {
-			prefix := strings.TrimSuffix(e, "*")
-			matched := false
-			for allowed := range allowedEventTypes {
-				if strings.HasPrefix(allowed, prefix) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				return nil, response.NewAPIError(response.CodeValidation, "unsupported webhook event: "+e, nil)
-			}
-		} else if !allowedEventTypes[e] {
+	for _, raw := range events {
+		e := strings.TrimSpace(raw)
+		if !deliveryledger.SupportsSubscription(e) {
 			return nil, response.NewAPIError(response.CodeValidation, "unsupported webhook event: "+e, nil)
 		}
 		if !seen[e] {
@@ -335,7 +297,7 @@ func (s *WebhookService) Test(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", response.NewAPIError(response.CodeInternal, "stored webhook events are invalid", nil)
 	}
-	if !wantsEvent(events, mq.EventWebhook) {
+	if !deliveryledger.MatchEvent(events, mq.EventWebhook) {
 		return "", response.NewAPIError(response.CodeValidation, "subscription does not include webhook.deliver", nil)
 	}
 	// worker 的显式投递载荷是 {webhook_id, event}；测试也必须构造同一形状，
@@ -352,7 +314,7 @@ func (s *WebhookService) Test(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	delivery, err := json.Marshal(webhookTestDelivery{WebhookID: hook.ID, Event: event})
+	delivery, err := json.Marshal(deliveryledger.WebhookDelivery{WebhookID: hook.ID, Event: event})
 	if err != nil {
 		return "", response.NewAPIError(response.CodeInternal, "webhook test payload is invalid", nil)
 	}
@@ -364,7 +326,7 @@ func (s *WebhookService) Test(ctx context.Context, id string) (string, error) {
 }
 
 // DeliveryRecords 返回订阅的投递记录。
-func (s *WebhookService) DeliveryRecords(ctx context.Context, id string, limit int) ([]repository.DeliveryRecord, error) {
+func (s *WebhookService) DeliveryRecords(ctx context.Context, id string, limit int) ([]deliveryledger.DeliveryRecord, error) {
 	if _, err := s.requireTenant(ctx); err != nil {
 		return nil, err
 	}
@@ -383,15 +345,6 @@ func decodeWebhookEvents(eventsJSON string) ([]string, error) {
 		return nil, err
 	}
 	return events, nil
-}
-
-func wantsEvent(events []string, eventType string) bool {
-	for _, e := range events {
-		if e == "*" || e == eventType || (strings.HasSuffix(e, ".*") && strings.HasPrefix(eventType, strings.TrimSuffix(e, "*"))) {
-			return true
-		}
-	}
-	return false
 }
 
 func notFoundOrError(err error) error {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 	"github.com/iam-platform/iam/packages/go/platform/secret"
@@ -68,7 +69,7 @@ func (r *fakeWebhookRepo) Update(_ context.Context, hook *domain.Webhook) error 
 
 func (r *fakeWebhookRepo) Delete(context.Context, string) error { return r.err }
 
-func (r *fakeWebhookRepo) DeliveryRecords(context.Context, string, int) ([]repository.DeliveryRecord, error) {
+func (r *fakeWebhookRepo) DeliveryRecords(context.Context, string, int) ([]deliveryledger.DeliveryRecord, error) {
 	return nil, r.err
 }
 
@@ -139,7 +140,7 @@ func TestWebhookTestPublishesReferenceWithoutSecret(t *testing.T) {
 		}
 	}
 
-	var delivery webhookTestDelivery
+	var delivery deliveryledger.WebhookDelivery
 	if err := json.Unmarshal(pub.event.Payload, &delivery); err != nil {
 		t.Fatalf("decode delivery: %v", err)
 	}

@@ -1,19 +1,15 @@
-package consumer
+package deliveryledger
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"time"
 
-	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // F2 receipt and delivery states. A receipt records that the event was
@@ -41,10 +37,6 @@ const (
 // unacknowledged forever.
 var retryableDeliveryStatuses = []string{DeliveryPending, DeliveryFailed, DeliveryUnknown}
 
-// ErrCheckpointSignerMissing 是 auditchain.ErrCheckpointSignerMissing 的别名，
-// 错误语义与检查点实现一起收口在 platform/auditchain。
-var ErrCheckpointSignerMissing = auditchain.ErrCheckpointSignerMissing
-
 // ConsumerReceipt is the durable, transaction-bound consumption record.
 type ConsumerReceipt struct {
 	EventID     string    `gorm:"primaryKey;size:64"`
@@ -63,18 +55,18 @@ func (ConsumerReceipt) TableName() string { return "consumer_receipts" }
 // DeliveryRecord carries the state of one event/target pair. Succeeded rows
 // are never retried when a different target fails for the same event.
 type DeliveryRecord struct {
-	ID            string `gorm:"primaryKey;size:64"`
-	TenantID      string `gorm:"size:64;uniqueIndex:idx_delivery_target,priority:1"`
-	EventID       string `gorm:"size:64;uniqueIndex:idx_delivery_target,priority:2"`
-	Kind          string `gorm:"size:24;uniqueIndex:idx_delivery_target,priority:3"`
-	TargetKey     string `gorm:"size:64;uniqueIndex:idx_delivery_target,priority:4"`
-	Target        string `gorm:"size:255"`
-	Status        string `gorm:"size:20;index:idx_delivery_due,priority:1"`
-	Attempts      int
-	NextAttemptAt time.Time `gorm:"index:idx_delivery_due,priority:2"`
-	LastError     *string   `gorm:"type:text"`
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID            string    `json:"id" gorm:"primaryKey;size:64"`
+	TenantID      string    `json:"tenant_id" gorm:"size:64;uniqueIndex:idx_delivery_target,priority:1"`
+	EventID       string    `json:"event_id" gorm:"size:64;uniqueIndex:idx_delivery_target,priority:2"`
+	Kind          string    `json:"kind" gorm:"size:24;uniqueIndex:idx_delivery_target,priority:3"`
+	TargetKey     string    `json:"target_key" gorm:"size:64;uniqueIndex:idx_delivery_target,priority:4"`
+	Target        string    `json:"target" gorm:"size:255"`
+	Status        string    `json:"status" gorm:"size:20;index:idx_delivery_due,priority:1"`
+	Attempts      int       `json:"attempts"`
+	NextAttemptAt time.Time `json:"next_attempt_at" gorm:"index:idx_delivery_due,priority:2"`
+	LastError     *string   `json:"last_error,omitempty" gorm:"type:text"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func (DeliveryRecord) TableName() string { return "delivery_records" }
@@ -115,20 +107,6 @@ func withSystemDB(ctx context.Context, store *db.Store, reason string, fn func(*
 	})
 }
 
-func ensureChainHead(q *gorm.DB, tenantID string) (auditchain.Head, error) {
-	var head auditchain.Head
-	now := time.Now().UTC()
-	if err := q.Clauses(clause.OnConflict{DoNothing: true}).Create(&auditchain.Head{
-		TenantID: tenantID, Sequence: 0, HeadHash: "", UpdatedAt: now,
-	}).Error; err != nil {
-		return head, err
-	}
-	if err := q.Clauses(clause.Locking{Strength: "UPDATE"}).First(&head, "tenant_id = ?", tenantID).Error; err != nil {
-		return head, err
-	}
-	return head, nil
-}
-
 func strPtr(s string) *string {
 	if s == "" {
 		return nil
@@ -145,12 +123,4 @@ func deliveryErrorText(err error) string {
 		return message[:2000]
 	}
 	return message
-}
-
-func randomID(prefix string) (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("consumer: random ID: %w", err)
-	}
-	return prefix + hex.EncodeToString(b[:]), nil
 }

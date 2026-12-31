@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/secret"
 )
 
@@ -96,16 +97,16 @@ func TestWebhookRepositoryIntegration(t *testing.T) {
 	// 投递记录：与 worker 一致——target 存 hookID，target_key 存摘要；同时验证
 	// 成功记录的 NULL last_error 不会触发扫描错误。
 	timeoutErr := "timeout"
-	recordsSeed := []repository.DeliveryRecord{
+	recordsSeed := []deliveryledger.DeliveryRecord{
 		{
 			ID: "del_int_1", TenantID: tenantID, EventID: "evt_int_1", Kind: "webhook",
 			TargetKey: "sha256_of_webhook_id_url", Target: hook.ID, Status: "failed", Attempts: 2,
-			NextAttempt: now, LastError: &timeoutErr, CreatedAt: now, UpdatedAt: now,
+			NextAttemptAt: now, LastError: &timeoutErr, CreatedAt: now, UpdatedAt: now,
 		},
 		{
 			ID: "del_int_2", TenantID: tenantID, EventID: "evt_int_2", Kind: "webhook",
 			TargetKey: "sha256_of_webhook_id_url", Target: hook.ID, Status: "succeeded", Attempts: 1,
-			NextAttempt: now, LastError: nil, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second),
+			NextAttemptAt: now, LastError: nil, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second),
 		},
 	}
 	if err := gdb.Create(&recordsSeed).Error; err != nil {

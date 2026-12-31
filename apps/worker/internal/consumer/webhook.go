@@ -12,11 +12,11 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/retrypolicy"
 	"github.com/iam-platform/iam/packages/go/platform/secret"
@@ -114,14 +114,6 @@ func subscriptionFromRow(row domain.Webhook) (WebhookSubscription, error) {
 
 var _ WebhookStore = (*GormWebhookStore)(nil)
 
-// WebhookDelivery 显式投递载荷（mq.EventWebhook）。
-// 只携带订阅引用与待投递事件：URL 与签名密钥由 worker 在投递时从
-// webhooks 表读取，明文密钥不允许出现在 outbox_events 或 MQ 中。
-type WebhookDelivery struct {
-	WebhookID string   `json:"webhook_id"`
-	Event     mq.Event `json:"event"`
-}
-
 // HTTPDoer 便于测试注入；*http.Client 天然满足。
 type HTTPDoer interface {
 	Do(req *http.Request) (*http.Response, error)
@@ -174,7 +166,7 @@ func (d *Deliverer) Deliver(ctx context.Context, sub WebhookSubscription, event 
 }
 
 // DeliverOnce performs one signed POST. The durable path uses it so the
-// attempt budget lives in DeliveryStore instead of inside the transport.
+// attempt budget lives in deliveryledger.DeliveryStore instead of inside the transport.
 func (d *Deliverer) DeliverOnce(ctx context.Context, sub WebhookSubscription, event mq.Event) error {
 	if sub.URL == "" || !sub.Wants(event.Type) {
 		return nil
@@ -223,16 +215,7 @@ func SignWebhook(secret, timestamp string, body []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// Wants 判断订阅是否接收该事件类型。"*" 接收全部事件。
+// Wants uses the shared catalog and matching rules.
 func (s WebhookSubscription) Wants(eventType string) bool {
-	for _, want := range s.Events {
-		if want == "*" || want == eventType {
-			return true
-		}
-		// 支持 audit.* / user.* 前缀匹配。
-		if strings.HasSuffix(want, ".*") && strings.HasPrefix(eventType, strings.TrimSuffix(want, "*")) {
-			return true
-		}
-	}
-	return false
+	return deliveryledger.MatchEvent(s.Events, eventType)
 }

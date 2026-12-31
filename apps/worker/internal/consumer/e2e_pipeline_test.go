@@ -13,6 +13,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/domain"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/domainverify"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 )
@@ -26,21 +27,21 @@ func newE2EDeliveryTracker() *e2eDeliveryTracker {
 	return &e2eDeliveryTracker{records: map[string]string{}}
 }
 
-func (t *e2eDeliveryTracker) Plan(_ context.Context, event mq.Event, targets []consumer.DeliveryTarget) ([]consumer.DeliveryRecord, error) {
+func (t *e2eDeliveryTracker) Plan(_ context.Context, event mq.Event, targets []deliveryledger.DeliveryTarget) ([]deliveryledger.DeliveryRecord, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	due := make([]consumer.DeliveryRecord, 0, len(targets))
+	due := make([]deliveryledger.DeliveryRecord, 0, len(targets))
 	for _, target := range targets {
 		key := event.ID + "|" + target.Kind + "|" + target.TargetKey
 		status, ok := t.records[key]
 		if !ok {
-			status = consumer.DeliveryPending
+			status = deliveryledger.DeliveryPending
 			t.records[key] = status
 		}
-		if status == consumer.DeliverySucceeded {
+		if status == deliveryledger.DeliverySucceeded {
 			continue // 已成功目标跳过，保证重投幂等
 		}
-		due = append(due, consumer.DeliveryRecord{
+		due = append(due, deliveryledger.DeliveryRecord{
 			ID: key, TenantID: event.TenantID, EventID: event.ID,
 			Kind: target.Kind, TargetKey: target.TargetKey, Target: target.Target,
 			Status: status,
@@ -49,7 +50,7 @@ func (t *e2eDeliveryTracker) Plan(_ context.Context, event mq.Event, targets []c
 	return due, nil
 }
 
-func (t *e2eDeliveryTracker) Mark(_ context.Context, rec consumer.DeliveryRecord, status string, _ error) error {
+func (t *e2eDeliveryTracker) Mark(_ context.Context, rec deliveryledger.DeliveryRecord, status string, _ error) error {
 	t.mu.Lock()
 	t.records[rec.ID] = status
 	t.mu.Unlock()
@@ -61,7 +62,7 @@ func (t *e2eDeliveryTracker) Pending(_ context.Context, _, _ string) (int64, err
 	defer t.mu.Unlock()
 	var n int64
 	for _, status := range t.records {
-		if status == consumer.DeliveryPending || status == consumer.DeliveryFailed {
+		if status == deliveryledger.DeliveryPending || status == deliveryledger.DeliveryFailed {
 			n++
 		}
 	}
@@ -220,7 +221,9 @@ func (s *e2eSweepStore) MarkVerified(ctx context.Context, row domain.AppVerified
 	return nil
 }
 
-type e2eDomainFetcher struct{ docs map[string]domainverify.Document }
+type e2eDomainFetcher struct {
+	docs map[string]domainverify.Document
+}
 
 func (f e2eDomainFetcher) Fetch(_ context.Context, host string) (domainverify.Document, error) {
 	doc, ok := f.docs[host]

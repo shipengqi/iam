@@ -1,4 +1,4 @@
-package consumer
+package deliveryledger
 
 import (
 	"context"
@@ -317,9 +317,9 @@ func (s *DeliveryStore) DueEvents(ctx context.Context, now time.Time, limit int)
 	return events, err
 }
 
-// RunRetryScanner 周期扫描到期未完成的 delivery_records 并经 Dispatcher 重试。
-func (s *DeliveryStore) RunRetryScanner(ctx context.Context, dispatcher *Dispatcher, interval time.Duration, logger *slog.Logger) error {
-	if s == nil || dispatcher == nil {
+// RunRetryScanner 周期扫描到期未完成的 delivery_records 并经调用方的处理函数重试。
+func (s *DeliveryStore) RunRetryScanner(ctx context.Context, handle func(context.Context, mq.Event) error, interval time.Duration, logger *slog.Logger) error {
+	if s == nil || handle == nil {
 		return nil
 	}
 	if interval <= 0 {
@@ -343,7 +343,7 @@ func (s *DeliveryStore) RunRetryScanner(ctx context.Context, dispatcher *Dispatc
 				if ctx.Err() != nil {
 					return nil
 				}
-				if err := dispatcher.Handle(ctx, ev); err != nil && logger != nil {
+				if err := handle(ctx, ev); err != nil && logger != nil {
 					logger.Warn("delivery retry attempt deferred", "event_id", ev.ID, "type", ev.Type, "error", err)
 				}
 			}

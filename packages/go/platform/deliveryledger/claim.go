@@ -1,4 +1,4 @@
-package consumer
+package deliveryledger
 
 import (
 	"context"
@@ -149,6 +149,10 @@ func resolveExistingReceipt(ctx context.Context, store ClaimStore, receipt Consu
 
 // gormClaimStore adapts the caller's transaction handle to ClaimStore.
 type gormClaimStore struct{ q *gorm.DB }
+
+// NewClaimStore adapts an existing transaction to the receipt seam. Audit
+// callers commit their fact and receipt together in that transaction.
+func NewClaimStore(q *gorm.DB) ClaimStore { return gormClaimStore{q: q} }
 
 func (s gormClaimStore) FindReceipt(ctx context.Context, eventID string) (ConsumerReceipt, error) {
 	var receipt ConsumerReceipt

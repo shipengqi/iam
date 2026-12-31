@@ -13,6 +13,7 @@ import (
 
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/sms"
@@ -61,54 +62,61 @@ func (s *fakeWebhookStore) Subscription(_ context.Context, tenantID, id string) 
 }
 
 type claimAuditSink struct {
-	store consumer.ClaimStore
+	store deliveryledger.ClaimStore
 }
 
 func (s *claimAuditSink) SaveAudit(ctx context.Context, _ notify.AuditEvent, envelope mq.Event) error {
-	result, err := consumer.ClaimEvent(ctx, s.store, consumer.Claim{
-		Envelope: envelope, Topic: "audit", Status: consumer.ReceiptAudited,
+	result, err := deliveryledger.ClaimEvent(ctx, s.store, deliveryledger.Claim{
+		Envelope: envelope, Topic: "audit", Status: deliveryledger.ReceiptAudited,
 	})
 	if err != nil {
 		return err
 	}
-	if result.State == consumer.ClaimConflict {
-		return consumer.ErrReceiptConflict
+	if result.State == deliveryledger.ClaimConflict {
+		return deliveryledger.ErrReceiptConflict
 	}
 	return nil
 }
 
+func newTestDeliverySink() *fakeDeliverySink {
+	return &fakeDeliverySink{store: &fakeClaimStore{receipts: map[string]deliveryledger.ConsumerReceipt{}}}
+}
+
 type fakeDeliverySink struct {
-	store   consumer.ClaimStore
+	store   deliveryledger.ClaimStore
 	events  []mq.Event
 	marked  int
 	pending int64
 }
 
-func (s *fakeDeliverySink) Plan(ctx context.Context, event mq.Event, targets []consumer.DeliveryTarget) ([]consumer.DeliveryRecord, error) {
+func (s *fakeDeliverySink) Plan(ctx context.Context, event mq.Event, targets []deliveryledger.DeliveryTarget) ([]deliveryledger.DeliveryRecord, error) {
 	s.events = append(s.events, event)
-	result, err := consumer.ClaimEvent(ctx, s.store, consumer.Claim{
-		Envelope: event, Topic: event.Type, Status: consumer.ReceiptDelivering,
+	result, err := deliveryledger.ClaimEvent(ctx, s.store, deliveryledger.Claim{
+		Envelope: event, Topic: event.Type, Status: deliveryledger.ReceiptDelivering,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if result.State == consumer.ClaimConflict {
-		return nil, consumer.ErrReceiptConflict
+	if result.State == deliveryledger.ClaimConflict {
+		return nil, deliveryledger.ErrReceiptConflict
 	}
-	due := make([]consumer.DeliveryRecord, 0, len(targets))
+	due := make([]deliveryledger.DeliveryRecord, 0, len(targets))
 	for _, target := range targets {
-		due = append(due, consumer.DeliveryRecord{
+		due = append(due, deliveryledger.DeliveryRecord{
 			ID:       "rec_" + result.EventID + "_" + target.TargetKey,
 			TenantID: event.TenantID, EventID: result.EventID,
 			Kind: target.Kind, TargetKey: target.TargetKey, Target: target.Target,
-			Status: consumer.DeliveryPending,
+			Status: deliveryledger.DeliveryPending,
 		})
 	}
 	return due, nil
 }
 
-func (s *fakeDeliverySink) Mark(context.Context, consumer.DeliveryRecord, string, error) error {
+func (s *fakeDeliverySink) Mark(_ context.Context, _ deliveryledger.DeliveryRecord, status string, _ error) error {
 	s.marked++
+	if status == deliveryledger.DeliveryFailed || status == deliveryledger.DeliveryUnknown {
+		s.pending = 1
+	}
 	return nil
 }
 
@@ -117,24 +125,24 @@ func (s *fakeDeliverySink) Pending(context.Context, string, string) (int64, erro
 }
 
 type recordedMark struct {
-	record consumer.DeliveryRecord
+	record deliveryledger.DeliveryRecord
 	status string
 	err    error
 }
 
 type recordingDeliverySink struct {
-	due     []consumer.DeliveryRecord
-	plans   [][]consumer.DeliveryTarget
+	due     []deliveryledger.DeliveryRecord
+	plans   [][]deliveryledger.DeliveryTarget
 	marks   []recordedMark
 	pending int64
 }
 
-func (s *recordingDeliverySink) Plan(_ context.Context, _ mq.Event, targets []consumer.DeliveryTarget) ([]consumer.DeliveryRecord, error) {
-	s.plans = append(s.plans, append([]consumer.DeliveryTarget(nil), targets...))
+func (s *recordingDeliverySink) Plan(_ context.Context, _ mq.Event, targets []deliveryledger.DeliveryTarget) ([]deliveryledger.DeliveryRecord, error) {
+	s.plans = append(s.plans, append([]deliveryledger.DeliveryTarget(nil), targets...))
 	return s.due, nil
 }
 
-func (s *recordingDeliverySink) Mark(_ context.Context, record consumer.DeliveryRecord, status string, err error) error {
+func (s *recordingDeliverySink) Mark(_ context.Context, record deliveryledger.DeliveryRecord, status string, err error) error {
 	s.marks = append(s.marks, recordedMark{record: record, status: status, err: err})
 	return nil
 }
@@ -156,17 +164,17 @@ func TestDispatchDeliveryCancelsOrphanAndDeliversSiblings(t *testing.T) {
 	sub := consumer.WebhookSubscription{
 		ID: "wh_active", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"audit.*"},
 	}
-	activeKey := consumer.NewDeliveryTarget("webhook", sub.ID+"|"+sub.URL).TargetKey
-	deliveries := &recordingDeliverySink{due: []consumer.DeliveryRecord{
+	activeKey := deliveryledger.NewDeliveryTarget("webhook", sub.ID+"|"+sub.URL).TargetKey
+	deliveries := &recordingDeliverySink{due: []deliveryledger.DeliveryRecord{
 		{
 			ID: "rec_orphan", TenantID: "t_1", EventID: "evt_orphan",
 			Kind: "webhook", TargetKey: "stale-target-key", Target: "wh_disabled",
-			Status: consumer.DeliveryFailed, Attempts: 1,
+			Status: deliveryledger.DeliveryFailed, Attempts: 1,
 		},
 		{
 			ID: "rec_active", TenantID: "t_1", EventID: "evt_orphan",
 			Kind: "webhook", TargetKey: activeKey, Target: sub.ID,
-			Status: consumer.DeliveryPending,
+			Status: deliveryledger.DeliveryPending,
 		},
 	}}
 	d := &consumer.Dispatcher{
@@ -189,10 +197,10 @@ func TestDispatchDeliveryCancelsOrphanAndDeliversSiblings(t *testing.T) {
 	if len(deliveries.marks) != 2 {
 		t.Fatalf("marks = %+v, want 2", deliveries.marks)
 	}
-	if deliveries.marks[0].record.ID != "rec_orphan" || deliveries.marks[0].status != consumer.DeliveryCancelled {
+	if deliveries.marks[0].record.ID != "rec_orphan" || deliveries.marks[0].status != deliveryledger.DeliveryCancelled {
 		t.Fatalf("orphan mark = %+v, want cancelled", deliveries.marks[0])
 	}
-	if deliveries.marks[1].record.ID != "rec_active" || deliveries.marks[1].status != consumer.DeliverySucceeded {
+	if deliveries.marks[1].record.ID != "rec_active" || deliveries.marks[1].status != deliveryledger.DeliverySucceeded {
 		t.Fatalf("active mark = %+v, want succeeded", deliveries.marks[1])
 	}
 }
@@ -200,17 +208,17 @@ func TestDispatchDeliveryCancelsOrphanAndDeliversSiblings(t *testing.T) {
 // TestDispatchExplicitWebhookGoneCancelsPending 覆盖显式投递的订阅在入队后被
 // 停用/删除时，遗留 pending 记录被标记终态并确认事件，而不是永久挂着。
 func TestDispatchExplicitWebhookGoneCancelsPending(t *testing.T) {
-	deliveries := &recordingDeliverySink{due: []consumer.DeliveryRecord{{
+	deliveries := &recordingDeliverySink{due: []deliveryledger.DeliveryRecord{{
 		ID: "rec_pending", TenantID: "t_1", EventID: "evt_explicit_gone",
 		Kind: "webhook", TargetKey: "old-key", Target: "wh_gone",
-		Status: consumer.DeliveryPending, Attempts: 1,
+		Status: deliveryledger.DeliveryPending, Attempts: 1,
 	}}}
 	d := &consumer.Dispatcher{
 		Webhooks:   &fakeWebhookStore{},
 		Deliverer:  consumer.NewDeliverer(&http.Client{}, 1, 0),
 		Deliveries: deliveries,
 	}
-	delivery := consumer.WebhookDelivery{
+	delivery := deliveryledger.WebhookDelivery{
 		WebhookID: "wh_gone",
 		Event:     mq.Event{ID: "inner_1", Type: "webhook.deliver", TenantID: "t_1"},
 	}
@@ -221,7 +229,7 @@ func TestDispatchExplicitWebhookGoneCancelsPending(t *testing.T) {
 	if err := d.Handle(context.Background(), event); err != nil {
 		t.Fatalf("gone subscription must be acknowledged: %v", err)
 	}
-	if len(deliveries.marks) != 1 || deliveries.marks[0].status != consumer.DeliveryCancelled {
+	if len(deliveries.marks) != 1 || deliveries.marks[0].status != deliveryledger.DeliveryCancelled {
 		t.Fatalf("marks = %+v, want one cancelled record", deliveries.marks)
 	}
 	if len(deliveries.plans) != 1 || len(deliveries.plans[0]) != 0 {
@@ -238,6 +246,55 @@ func payload(t *testing.T, v any) json.RawMessage {
 	return b
 }
 
+func TestDispatcherRequiresDeliveryLedgerBeforeSideEffects(t *testing.T) {
+	audit := &fakeAuditSink{}
+	mailer := &mail.NoopMailer{}
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++ }))
+	defer srv.Close()
+	d := &consumer.Dispatcher{
+		Audit: audit, Mailer: mailer,
+		Webhooks: &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
+			ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"},
+		}}},
+		Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0),
+	}
+	for _, event := range []mq.Event{
+		{Type: mq.EventAuditLogged, TenantID: "t_1", Payload: payload(t, notify.AuditEvent{Action: "login"})},
+		{Type: mq.EventNotification, TenantID: "t_1", Payload: payload(t, notify.Notification{TenantID: "t_1", Channel: "email", To: "a@example.com"})},
+		{Type: mq.EventWebhook, TenantID: "t_1", Payload: payload(t, deliveryledger.WebhookDelivery{WebhookID: "wh_1", Event: mq.Event{Type: mq.EventWebhook}})},
+	} {
+		if err := d.Handle(context.Background(), event); err == nil || !strings.Contains(err.Error(), "delivery store") {
+			t.Errorf("event %s missing ledger error: %v", event.Type, err)
+		}
+	}
+	if audit.Count() != 0 || mailer.Count() != 0 || hits != 0 {
+		t.Fatalf("side effects without ledger: audits=%d mails=%d webhooks=%d", audit.Count(), mailer.Count(), hits)
+	}
+}
+
+func TestExplicitWebhookChangedSubscriptionCancelsPending(t *testing.T) {
+	sink := &recordingDeliverySink{due: []deliveryledger.DeliveryRecord{{
+		ID: "dr_old", TargetKey: "old_key", Target: "wh_1", Status: deliveryledger.DeliveryPending,
+	}}}
+	d := &consumer.Dispatcher{
+		Deliveries: sink,
+		Webhooks: &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
+			ID: "wh_1", TenantID: "t_1", Events: []string{"audit.*"},
+		}}},
+		Deliverer: consumer.NewDeliverer(nil, 1, 0),
+	}
+	event := mq.Event{ID: "evt_changed", Type: mq.EventWebhook, TenantID: "t_1", Payload: payload(t, deliveryledger.WebhookDelivery{
+		WebhookID: "wh_1", Event: mq.Event{Type: mq.EventWebhook},
+	})}
+	if err := d.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.plans) != 1 || len(sink.plans[0]) != 0 || len(sink.marks) != 1 || sink.marks[0].status != deliveryledger.DeliveryCancelled {
+		t.Fatalf("stale target not settled: plans=%+v marks=%+v", sink.plans, sink.marks)
+	}
+}
+
 func TestDispatchAuditAndFanoutWebhook(t *testing.T) {
 	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
@@ -247,7 +304,7 @@ func TestDispatchAuditAndFanoutWebhook(t *testing.T) {
 	store := &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
 		ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"audit.*"},
 	}}}
-	d := &consumer.Dispatcher{
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(),
 		Audit: audit, Webhooks: store,
 		Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0),
 	}
@@ -278,7 +335,7 @@ func TestDispatchAuditWithoutIDKeepsDeliveryReceiptIdentity(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	claims := &fakeClaimStore{receipts: map[string]consumer.ConsumerReceipt{}}
+	claims := &fakeClaimStore{receipts: map[string]deliveryledger.ConsumerReceipt{}}
 	deliveries := &fakeDeliverySink{store: claims}
 	webhooks := &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
 		ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"audit.*"},
@@ -312,7 +369,7 @@ func TestDispatchAuditWithoutIDKeepsDeliveryReceiptIdentity(t *testing.T) {
 		t.Fatalf("receipts = %d, want one shared audit/delivery receipt", len(claims.receipts))
 	}
 	for _, receipt := range claims.receipts {
-		if receipt.Status == consumer.ReceiptConflict {
+		if receipt.Status == deliveryledger.ReceiptConflict {
 			t.Fatalf("receipt = %+v", receipt)
 		}
 	}
@@ -320,7 +377,7 @@ func TestDispatchAuditWithoutIDKeepsDeliveryReceiptIdentity(t *testing.T) {
 
 func TestDispatchDomainChangeAsAudit(t *testing.T) {
 	audit := &fakeAuditSink{}
-	d := &consumer.Dispatcher{Audit: audit}
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(), Audit: audit}
 	event := mq.Event{
 		ID: "evt_uow_1", Type: "domain.changed", TenantID: "t_1",
 		Payload: payload(t, map[string]any{
@@ -359,7 +416,7 @@ func TestDispatchPolicyChangeAuditFact(t *testing.T) {
 		t.Fatal(err)
 	}
 	audit := &fakeAuditSink{}
-	d := &consumer.Dispatcher{Audit: audit}
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(), Audit: audit}
 	event := mq.Event{
 		ID: "evt_policy_audit", Type: mq.EventDomainChanged, TenantID: "t_1",
 		Payload: encoded, OccurredAt: time.Now().UTC(),
@@ -402,7 +459,7 @@ func TestDispatchDomainChangeDetailsFromCodecAndLegacy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			audit := &fakeAuditSink{}
-			d := &consumer.Dispatcher{Audit: audit}
+			d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(), Audit: audit}
 			event := mq.Event{
 				ID: "evt_codec_1", Type: mq.EventDomainChanged, TenantID: "t_1",
 				Payload: tt.payload, OccurredAt: time.Now().UTC(),
@@ -436,7 +493,7 @@ func TestDispatchDomainChangeDetailsFromCodecAndLegacy(t *testing.T) {
 
 func TestDispatchNotification(t *testing.T) {
 	mailer := &mail.NoopMailer{}
-	d := &consumer.Dispatcher{Mailer: mailer}
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(), Mailer: mailer}
 	note := notify.Notification{
 		TenantID: "t_1", Channel: "email", To: "a@example.com", Subject: "Welcome", Template: "welcome",
 		Data: map[string]string{"body": "hello"},
@@ -457,7 +514,7 @@ func TestDispatchNotificationNeverFansOutToWebhooks(t *testing.T) {
 	defer srv.Close()
 
 	mailer := &mail.NoopMailer{}
-	d := &consumer.Dispatcher{
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(),
 		Mailer: mailer,
 		Webhooks: &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
 			ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"},
@@ -486,7 +543,7 @@ func TestDispatchRejectsNonWebhookEventTypes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++ }))
 	defer srv.Close()
 
-	d := &consumer.Dispatcher{
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(),
 		Webhooks: &fakeWebhookStore{subs: []consumer.WebhookSubscription{{
 			ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"},
 		}}},
@@ -516,7 +573,7 @@ func TestDispatchDomainChangeFansOutWebhook(t *testing.T) {
 	defer srv.Close()
 
 	audit := &fakeAuditSink{}
-	d := &consumer.Dispatcher{
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(),
 		Audit: audit,
 		Webhooks: &fakeWebhookStore{subs: []consumer.WebhookSubscription{
 			{ID: "wh_domain", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{mq.EventDomainChanged}},
@@ -545,7 +602,7 @@ func TestDispatchDomainChangeFansOutWebhook(t *testing.T) {
 
 func TestDispatchSMSNotification(t *testing.T) {
 	sender := &sms.NoopSender{}
-	d := &consumer.Dispatcher{SMS: sender}
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(), SMS: sender}
 	note := notify.Notification{
 		TenantID: "t_1", Channel: "sms", To: "13800138000", Template: "SMS_001",
 		Data: map[string]string{"sign_name": "IAM", "params": `{"code":"654321"}`},
@@ -576,8 +633,8 @@ func TestDispatchWebhookDelivery(t *testing.T) {
 	store := &fakeWebhookStore{subs: []consumer.WebhookSubscription{
 		{ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "from-db-secret", Events: []string{"*"}},
 	}}
-	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0)}
-	delivery := consumer.WebhookDelivery{
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(), Webhooks: store, Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0)}
+	delivery := deliveryledger.WebhookDelivery{
 		WebhookID: "wh_1",
 		Event:     mq.Event{ID: "whtest_1", Type: "webhook.deliver", TenantID: "t_1"},
 	}
@@ -611,7 +668,7 @@ func TestDispatchWebhookIgnoresInlineSubscription(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeWebhookStore{}
-	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0)}
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(), Webhooks: store, Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0)}
 	inline := json.RawMessage(`{"webhook":{"id":"wh_1","tenant_id":"t_1","url":"` + srv.URL + `","secret":"attacker-secret","events":["*"]},"event":{"type":"webhook.deliver","tenant_id":"t_1"}}`)
 	err := d.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, TenantID: "t_1", Payload: inline})
 	if err == nil {
@@ -632,8 +689,8 @@ func TestDispatchWebhookGoneSubscriptionIsAcknowledged(t *testing.T) {
 	store := &fakeWebhookStore{subs: []consumer.WebhookSubscription{
 		{ID: "wh_1", TenantID: "t_1", URL: srv.URL, Secret: "s", Events: []string{"*"}},
 	}}
-	d := &consumer.Dispatcher{Webhooks: store, Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0)}
-	delivery := consumer.WebhookDelivery{
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink(), Webhooks: store, Deliverer: consumer.NewDeliverer(srv.Client(), 1, 0)}
+	delivery := deliveryledger.WebhookDelivery{
 		WebhookID: "wh_missing",
 		Event:     mq.Event{Type: "webhook.deliver", TenantID: "t_1"},
 	}
@@ -648,23 +705,23 @@ func TestDispatchWebhookGoneSubscriptionIsAcknowledged(t *testing.T) {
 // TestDispatchWebhookRequiresTenantAndStore 保证解析失败是硬错误，
 // 不会退化成「按空租户查库」或「跳过」。
 func TestDispatchWebhookRequiresTenantAndStore(t *testing.T) {
-	delivery := consumer.WebhookDelivery{
+	delivery := deliveryledger.WebhookDelivery{
 		WebhookID: "wh_1", Event: mq.Event{Type: "webhook.deliver", TenantID: "t_1"},
 	}
-	withStore := &consumer.Dispatcher{
+	withStore := &consumer.Dispatcher{Deliveries: newTestDeliverySink(),
 		Webhooks: &fakeWebhookStore{}, Deliverer: consumer.NewDeliverer(&http.Client{}, 1, 0),
 	}
 	if err := withStore.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, Payload: payload(t, delivery)}); err == nil {
 		t.Fatal("missing tenant must fail")
 	}
-	withoutStore := &consumer.Dispatcher{Deliverer: consumer.NewDeliverer(&http.Client{}, 1, 0)}
+	withoutStore := &consumer.Dispatcher{Deliveries: newTestDeliverySink(), Deliverer: consumer.NewDeliverer(&http.Client{}, 1, 0)}
 	if err := withoutStore.Handle(context.Background(), mq.Event{Type: mq.EventWebhook, TenantID: "t_1", Payload: payload(t, delivery)}); err == nil {
 		t.Fatal("missing webhook store must fail")
 	}
 }
 
 func TestDispatchRejectsBadPayloadAndUnknownType(t *testing.T) {
-	d := &consumer.Dispatcher{}
+	d := &consumer.Dispatcher{Deliveries: newTestDeliverySink()}
 	if err := d.Handle(context.Background(), mq.Event{Type: mq.EventAuditLogged, Payload: json.RawMessage(`{`)}); err == nil {
 		t.Fatal("bad audit payload should fail")
 	}
@@ -691,12 +748,12 @@ func TestDispatchKeepsUnackedWhileSiblingPendingAndAcksWhenAllTerminal(t *testin
 
 	subA := consumer.WebhookSubscription{ID: "wh_a", URL: srv.URL + "/ok", Secret: "s", Events: []string{"*"}}
 	subB := consumer.WebhookSubscription{ID: "wh_b", URL: srv.URL + "/fail", Secret: "s", Events: []string{"*"}}
-	targetA := consumer.NewDeliveryTarget("webhook", subA.ID+"|"+subA.URL)
-	targetB := consumer.NewDeliveryTarget("webhook", subB.ID+"|"+subB.URL)
+	targetA := deliveryledger.NewDeliveryTarget("webhook", subA.ID+"|"+subA.URL)
+	targetB := deliveryledger.NewDeliveryTarget("webhook", subB.ID+"|"+subB.URL)
 
 	// 场景 1：仅目标 A 到期并成功，但目标 B 仍有 pending=1 → 必须返回 error，不提前 ACK。
 	sinkWaiting := &recordingDeliverySink{
-		due:     []consumer.DeliveryRecord{{ID: "dr_a", TargetKey: targetA.TargetKey, Target: subA.ID, Status: consumer.DeliveryPending}},
+		due:     []deliveryledger.DeliveryRecord{{ID: "dr_a", TargetKey: targetA.TargetKey, Target: subA.ID, Status: deliveryledger.DeliveryPending}},
 		pending: 1,
 	}
 	dWaiting := &consumer.Dispatcher{
@@ -715,7 +772,7 @@ func TestDispatchKeepsUnackedWhileSiblingPendingAndAcksWhenAllTerminal(t *testin
 
 	// 场景 2：目标 B 失败并在 Mark 内达到重试上限转为终态（Pending == 0）→ 返回 nil，不再多余重投。
 	sinkTerminal := &recordingDeliverySink{
-		due:     []consumer.DeliveryRecord{{ID: "dr_b", TargetKey: targetB.TargetKey, Target: subB.ID, Status: consumer.DeliveryFailed}},
+		due:     []deliveryledger.DeliveryRecord{{ID: "dr_b", TargetKey: targetB.TargetKey, Target: subB.ID, Status: deliveryledger.DeliveryFailed}},
 		pending: 0,
 	}
 	dTerminal := &consumer.Dispatcher{

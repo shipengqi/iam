@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -42,24 +43,24 @@ func holdConsumerTenantLock(t *testing.T, gdb *gorm.DB, tenantID string) func() 
 func TestR18DeliveryPlanIgnoresHeldTenantLock(t *testing.T) {
 	gdb, ctx, tenant, _ := dbtest.New(t)
 	store := db.New(gdb)
-	deliveries := consumer.NewDeliveryStore(store)
+	deliveries := deliveryledger.NewDeliveryStore(store)
 	audit := notify.AuditEvent{
 		ID: "r18_lock_" + tenant, TenantID: tenant, ActorID: "u_actor",
 		Action: "login", Resource: "auth", Outcome: "success", OccurredAt: time.Now().UTC(),
 	}
 	event := auditEnvelope(t, audit)
-	target := consumer.NewDeliveryTarget("webhook", "wh_r18|https://example.invalid/hook")
+	target := deliveryledger.NewDeliveryTarget("webhook", "wh_r18|https://example.invalid/hook")
 
 	release := holdConsumerTenantLock(t, gdb, tenant)
 	defer release()
 	type planResult struct {
-		due []consumer.DeliveryRecord
+		due []deliveryledger.DeliveryRecord
 		err error
 	}
 	done := make(chan planResult, 1)
 	start := time.Now()
 	go func() {
-		due, err := deliveries.Plan(ctx, event, []consumer.DeliveryTarget{target})
+		due, err := deliveries.Plan(ctx, event, []deliveryledger.DeliveryTarget{target})
 		done <- planResult{due: due, err: err}
 	}()
 	select {
@@ -87,7 +88,7 @@ func TestR18EmptyPlanFastPathAndLegacyPending(t *testing.T) {
 	gdb, ctx, tenant, _ := dbtest.New(t)
 	store := db.New(gdb)
 	sink := consumer.NewGormAuditSink(store)
-	deliveries := consumer.NewDeliveryStore(store)
+	deliveries := deliveryledger.NewDeliveryStore(store)
 	audit := notify.AuditEvent{
 		ID: "r18_empty_" + tenant, TenantID: tenant, ActorID: "u_actor",
 		Action: "login", Resource: "auth", Outcome: "success", OccurredAt: time.Now().UTC(),
@@ -102,10 +103,10 @@ func TestR18EmptyPlanFastPathAndLegacyPending(t *testing.T) {
 	}
 
 	now := time.Now().UTC()
-	legacy := consumer.DeliveryRecord{
+	legacy := deliveryledger.DeliveryRecord{
 		ID: "r18_legacy_" + tenant, TenantID: tenant, EventID: event.ID,
 		Kind: "webhook", TargetKey: "legacy-target-key", Target: "wh_legacy",
-		Status: consumer.DeliveryFailed, Attempts: 1,
+		Status: deliveryledger.DeliveryFailed, Attempts: 1,
 		NextAttemptAt: now.Add(-time.Minute), CreatedAt: now, UpdatedAt: now,
 	}
 	if err := gdb.Create(&legacy).Error; err != nil {
@@ -115,24 +116,24 @@ func TestR18EmptyPlanFastPathAndLegacyPending(t *testing.T) {
 	if err != nil || len(due) != 0 {
 		t.Fatalf("empty plan with legacy pending due=%+v err=%v", due, err)
 	}
-	var stored consumer.DeliveryRecord
+	var stored deliveryledger.DeliveryRecord
 	if err := gdb.First(&stored, "id = ?", legacy.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if stored.Status != consumer.DeliveryCancelled {
+	if stored.Status != deliveryledger.DeliveryCancelled {
 		t.Fatalf("legacy record status = %s, want cancelled", stored.Status)
 	}
 
 	conflicted := audit
 	conflicted.Action = "user.delete"
-	if _, err := deliveries.Plan(ctx, auditEnvelope(t, conflicted), nil); !errors.Is(err, consumer.ErrReceiptConflict) {
+	if _, err := deliveries.Plan(ctx, auditEnvelope(t, conflicted), nil); !errors.Is(err, deliveryledger.ErrReceiptConflict) {
 		t.Fatalf("conflicting empty plan err = %v, want ErrReceiptConflict", err)
 	}
-	var receipt consumer.ConsumerReceipt
+	var receipt deliveryledger.ConsumerReceipt
 	if err := gdb.First(&receipt, "event_id = ?", event.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if receipt.Status != consumer.ReceiptConflict {
+	if receipt.Status != deliveryledger.ReceiptConflict {
 		t.Fatalf("receipt status = %s, want conflict", receipt.Status)
 	}
 
@@ -144,11 +145,11 @@ func TestR18EmptyPlanFastPathAndLegacyPending(t *testing.T) {
 	if _, err := deliveries.Plan(ctx, freshEvent, nil); err != nil {
 		t.Fatalf("empty plan without receipt: %v", err)
 	}
-	var freshReceipt consumer.ConsumerReceipt
+	var freshReceipt deliveryledger.ConsumerReceipt
 	if err := gdb.First(&freshReceipt, "event_id = ?", freshEvent.ID).Error; err != nil {
 		t.Fatalf("missing receipt was not claimed: %v", err)
 	}
-	if freshReceipt.Status != consumer.ReceiptDelivering {
+	if freshReceipt.Status != deliveryledger.ReceiptDelivering {
 		t.Fatalf("fresh receipt status = %s, want delivering", freshReceipt.Status)
 	}
 }
@@ -159,13 +160,13 @@ func TestR18EmptyPlanFastPathAndLegacyPending(t *testing.T) {
 func TestR18ConcurrentDeliveryPlansForSameEventSerialize(t *testing.T) {
 	gdb, ctx, tenant, _ := dbtest.New(t)
 	store := db.New(gdb)
-	deliveries := consumer.NewDeliveryStore(store)
+	deliveries := deliveryledger.NewDeliveryStore(store)
 	audit := notify.AuditEvent{
 		ID: "r18_concurrent_" + tenant, TenantID: tenant, ActorID: "u_actor",
 		Action: "login", Resource: "auth", Outcome: "success", OccurredAt: time.Now().UTC(),
 	}
 	event := auditEnvelope(t, audit)
-	target := consumer.NewDeliveryTarget("webhook", "wh_concurrent|https://example.invalid/hook")
+	target := deliveryledger.NewDeliveryTarget("webhook", "wh_concurrent|https://example.invalid/hook")
 	const total = 8
 	start := time.Now()
 	var wg sync.WaitGroup
@@ -175,7 +176,7 @@ func TestR18ConcurrentDeliveryPlansForSameEventSerialize(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			due, err := deliveries.Plan(ctx, event, []consumer.DeliveryTarget{target})
+			due, err := deliveries.Plan(ctx, event, []deliveryledger.DeliveryTarget{target})
 			if err != nil {
 				errs <- err
 				return
@@ -205,7 +206,7 @@ func TestR18ConcurrentDeliveryPlansForSameEventSerialize(t *testing.T) {
 		t.Fatalf("due record IDs = %v, want one shared record", seen)
 	}
 	var receipts int64
-	if err := gdb.Model(&consumer.ConsumerReceipt{}).Where("event_id = ?", event.ID).Count(&receipts).Error; err != nil {
+	if err := gdb.Model(&deliveryledger.ConsumerReceipt{}).Where("event_id = ?", event.ID).Count(&receipts).Error; err != nil {
 		t.Fatal(err)
 	}
 	if receipts != 1 {

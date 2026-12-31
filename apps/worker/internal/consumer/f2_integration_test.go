@@ -17,6 +17,7 @@ import (
 	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 )
 
@@ -92,7 +93,7 @@ func TestF2AuditChainConcurrencyAndReceipts(t *testing.T) {
 	}
 	changed := first
 	changed.Action = "user.delete"
-	if err := sink.SaveAudit(ctx, changed, auditEnvelope(t, changed)); !errors.Is(err, consumer.ErrReceiptConflict) {
+	if err := sink.SaveAudit(ctx, changed, auditEnvelope(t, changed)); !errors.Is(err, deliveryledger.ErrReceiptConflict) {
 		t.Fatalf("same ID with different content: err=%v", err)
 	}
 
@@ -101,7 +102,7 @@ func TestF2AuditChainConcurrencyAndReceipts(t *testing.T) {
 	if count != total {
 		t.Fatalf("duplicate/conflict inserted audit rows: %d", count)
 	}
-	var receipts []consumer.ConsumerReceipt
+	var receipts []deliveryledger.ConsumerReceipt
 	if err := gdb.Where("tenant_id = ?", tenant).Find(&receipts).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func TestF2AuditChainConcurrencyAndReceipts(t *testing.T) {
 	}
 	var conflicts int
 	for _, receipt := range receipts {
-		if receipt.Status == consumer.ReceiptConflict {
+		if receipt.Status == deliveryledger.ReceiptConflict {
 			conflicts++
 		}
 	}
@@ -141,7 +142,7 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 		{ID: "f2_ok", TenantID: tenant, URL: okServer.URL, Secret: "s", Events: []string{"*"}},
 		{ID: "f2_fail", TenantID: tenant, URL: failServer.URL, Secret: "s", Events: []string{"*"}},
 	}}
-	deliveries := consumer.NewDeliveryStore(store)
+	deliveries := deliveryledger.NewDeliveryStore(store)
 	d := &consumer.Dispatcher{
 		Audit:      consumer.NewGormAuditSink(store),
 		Webhooks:   webhooks,
@@ -166,10 +167,10 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 	for _, record := range records {
 		switch record.Kind {
 		case "webhook":
-			if record.Target == "f2_ok" && record.Status != consumer.DeliverySucceeded {
+			if record.Target == "f2_ok" && record.Status != deliveryledger.DeliverySucceeded {
 				t.Fatalf("succeeded target status=%s", record.Status)
 			}
-			if record.Target == "f2_fail" && record.Status != consumer.DeliveryFailed {
+			if record.Target == "f2_fail" && record.Status != deliveryledger.DeliveryFailed {
 				t.Fatalf("failed target status=%s", record.Status)
 			}
 		default:
@@ -199,7 +200,7 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 		t.Fatalf("records after retry=%d err=%v", len(records), err)
 	}
 	for _, record := range records {
-		if record.Status != consumer.DeliverySucceeded {
+		if record.Status != deliveryledger.DeliverySucceeded {
 			t.Fatalf("final delivery status=%s", record.Status)
 		}
 	}
@@ -214,11 +215,11 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 	if okHits.Load() != 1 || failHits.Load() != 2 {
 		t.Fatal("conflicting event triggered external delivery")
 	}
-	var receipt consumer.ConsumerReceipt
+	var receipt deliveryledger.ConsumerReceipt
 	if err := gdb.First(&receipt, "event_id = ?", event.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if receipt.Status != consumer.ReceiptConflict {
+	if receipt.Status != deliveryledger.ReceiptConflict {
 		t.Fatalf("receipt status=%s", receipt.Status)
 	}
 }
@@ -226,34 +227,34 @@ func TestF2DeliveryRecordsAreIndependent(t *testing.T) {
 func TestF2DeliveryPlanTenantScopeAttemptCapAndOrphan(t *testing.T) {
 	gdb, ctx, tenant, _ := dbtest.New(t)
 	store := db.New(gdb)
-	deliveries := consumer.NewDeliveryStore(store)
+	deliveries := deliveryledger.NewDeliveryStore(store)
 	deliveries.MaxAttempts = 2
 	now := time.Now().UTC()
 
-	target := consumer.NewDeliveryTarget("webhook", "wh_active|https://example.test/x")
-	orphanTarget := consumer.NewDeliveryTarget("webhook", "wh_old|https://example.test/x")
+	target := deliveryledger.NewDeliveryTarget("webhook", "wh_active|https://example.test/x")
+	orphanTarget := deliveryledger.NewDeliveryTarget("webhook", "wh_old|https://example.test/x")
 	event := mq.Event{
 		ID: "f2_scope_" + tenant, Type: mq.EventAuditLogged, TenantID: tenant,
 		Payload: json.RawMessage(`{}`), OccurredAt: now,
 	}
 	otherTenant := "other_" + tenant
-	for _, row := range []consumer.DeliveryRecord{
+	for _, row := range []deliveryledger.DeliveryRecord{
 		{
 			ID: "0_other_" + tenant, TenantID: otherTenant, EventID: event.ID,
 			Kind: "webhook", TargetKey: target.TargetKey, Target: "wh_other",
-			Status: consumer.DeliveryPending, NextAttemptAt: now.Add(-time.Minute),
+			Status: deliveryledger.DeliveryPending, NextAttemptAt: now.Add(-time.Minute),
 			CreatedAt: now, UpdatedAt: now,
 		},
 		{
 			ID: "orphan_" + tenant, TenantID: tenant, EventID: event.ID,
 			Kind: "webhook", TargetKey: orphanTarget.TargetKey, Target: "wh_old",
-			Status: consumer.DeliveryFailed, Attempts: 1, NextAttemptAt: now.Add(-time.Minute),
+			Status: deliveryledger.DeliveryFailed, Attempts: 1, NextAttemptAt: now.Add(-time.Minute),
 			CreatedAt: now, UpdatedAt: now,
 		},
 		{
 			ID: "active_" + tenant, TenantID: tenant, EventID: event.ID,
 			Kind: "webhook", TargetKey: target.TargetKey, Target: "wh_active",
-			Status: consumer.DeliveryPending, NextAttemptAt: now.Add(-time.Minute),
+			Status: deliveryledger.DeliveryPending, NextAttemptAt: now.Add(-time.Minute),
 			CreatedAt: now, UpdatedAt: now,
 		},
 	} {
@@ -263,7 +264,7 @@ func TestF2DeliveryPlanTenantScopeAttemptCapAndOrphan(t *testing.T) {
 		}
 	}
 
-	due, err := deliveries.Plan(ctx, event, []consumer.DeliveryTarget{target})
+	due, err := deliveries.Plan(ctx, event, []deliveryledger.DeliveryTarget{target})
 	if err != nil {
 		t.Fatal("plan:", err)
 	}
@@ -275,32 +276,32 @@ func TestF2DeliveryPlanTenantScopeAttemptCapAndOrphan(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, record := range records {
-		if record.Target == "wh_old" && record.Status != consumer.DeliveryCancelled {
+		if record.Target == "wh_old" && record.Status != deliveryledger.DeliveryCancelled {
 			t.Fatalf("orphan status = %s, want cancelled", record.Status)
 		}
 	}
-	var other consumer.DeliveryRecord
+	var other deliveryledger.DeliveryRecord
 	if err := gdb.First(&other, "id = ?", "0_other_"+tenant).Error; err != nil {
 		t.Fatal(err)
 	}
-	if other.Status != consumer.DeliveryPending {
+	if other.Status != deliveryledger.DeliveryPending {
 		t.Fatalf("other tenant record was mutated: %+v", other)
 	}
 
 	// First failed attempt stays retryable (attempts=1 < MaxAttempts=2).
-	if err := deliveries.Mark(ctx, due[0], consumer.DeliveryFailed, errors.New("first failure")); err != nil {
+	if err := deliveries.Mark(ctx, due[0], deliveryledger.DeliveryFailed, errors.New("first failure")); err != nil {
 		t.Fatal("mark first failure:", err)
 	}
 	if err := gdb.Exec("UPDATE delivery_records SET next_attempt_at = ? WHERE id = ?",
 		now.Add(-time.Second), due[0].ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	due, err = deliveries.Plan(ctx, event, []consumer.DeliveryTarget{target})
+	due, err = deliveries.Plan(ctx, event, []deliveryledger.DeliveryTarget{target})
 	if err != nil || len(due) != 1 {
 		t.Fatalf("retry due = %+v, err = %v", due, err)
 	}
 	// Second failure reaches the cap and becomes terminal.
-	if err := deliveries.Mark(ctx, due[0], consumer.DeliveryFailed, errors.New("second failure")); err != nil {
+	if err := deliveries.Mark(ctx, due[0], deliveryledger.DeliveryFailed, errors.New("second failure")); err != nil {
 		t.Fatal("mark second failure:", err)
 	}
 	records, err = deliveries.Records(ctx, tenant, event.ID)
@@ -308,9 +309,9 @@ func TestF2DeliveryPlanTenantScopeAttemptCapAndOrphan(t *testing.T) {
 		t.Fatalf("records = %+v, err = %v", records, err)
 	}
 	for _, record := range records {
-		status := consumer.DeliveryCancelled
+		status := deliveryledger.DeliveryCancelled
 		if record.ID == due[0].ID {
-			status = consumer.DeliveryAbandoned
+			status = deliveryledger.DeliveryAbandoned
 		}
 		if record.Status != status {
 			t.Fatalf("record %s status = %s, want %s", record.ID, record.Status, status)
@@ -325,7 +326,7 @@ func TestF2DeliveryPlanTenantScopeAttemptCapAndOrphan(t *testing.T) {
 		now.Add(-time.Second), tenant).Error; err != nil {
 		t.Fatal(err)
 	}
-	due, err = deliveries.Plan(ctx, event, []consumer.DeliveryTarget{target})
+	due, err = deliveries.Plan(ctx, event, []deliveryledger.DeliveryTarget{target})
 	if err != nil || len(due) != 0 {
 		t.Fatalf("terminal records became due: %+v, err = %v", due, err)
 	}

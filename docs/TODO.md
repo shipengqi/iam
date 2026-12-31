@@ -67,6 +67,7 @@
 下列验收不能由本地单测、mock 或已完成的代码路径替代；对应能力状态见 [ARCHITECTURE.md](ARCHITECTURE.md) §15：
 
 - **邮件与消息**：真实 SMTP / broker、邮件实际到达、SPF/DKIM/DMARC、真实 Redis 限流计数与多实例 token CAS；退信处理、发送配额监控、退信告警的代码缺口见 P1-A。
+- **共享投递账本跨服务与双库复跑**：按 [ARCHITECTURE §6.3](ARCHITECTURE.md#63-策略内存化与同步机制已确认) 与 [F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)，在真实 PG/MySQL 下运行 `deliveryledger` 的 `TestWebhookRecordsTenantScopeAndNullError`、`TestR22*` 及 worker 的 `TestF2*`、`TestR18*`；在真实 broker 与正式管理端/worker 下验证测试载荷、事件目录过滤、成功目标不重发、失效订阅取消与查询租户隔离。大批量清理使用 `R22_PERF_TEST=1`，未完成投递及其原始 outbox/收据必须保留；将实际证据回写 §15。
 - **部署与域名**：部署域名 DNS/TLS、公网域名与 CA、K8s 集群部署、gRPC mTLS、真实 Kafka broker、MySQL 业务 profile、多副本 HA；管理端无 broker 配置的启动/读写冒烟，确认审计与策略提示经 worker relay 交付。
 - **可信代理与客户端 IP 验收**：ECS 部署脚本已从代理 Docker 网络注入 `TRUSTED_PROXIES`，Helm 默认按 Pod CIDR 注入并传给前端 nginx；需在真实 ECS/K8s 入口确认多客户端限流互不共享桶、客户端伪造 `X-Forwarded-For` 被覆盖、审计/ABAC 记录真实来源 IP。
 - **前端镜像非 root 冒烟**：`Dockerfile.pages` / `Dockerfile.console` 已换成 `nginx/nginx-unprivileged`（UID 101、监听 8080），需重新构建镜像确认容器以 101 启动、`:8080/healthz` 与 `/config.json` 可访问，并在真实集群确认 Helm `pages`/`console` 在只读根文件系统 + emptyDir 下不重启。

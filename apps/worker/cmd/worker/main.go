@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/platform/auditchain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/domainverify"
 	"github.com/iam-platform/iam/packages/go/platform/gdpr"
 	"github.com/iam-platform/iam/packages/go/platform/httpmiddleware"
@@ -137,12 +138,12 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		return fmt.Errorf("create domain lifecycle sweeper: %w", err)
 	}
 
-	deliveries := consumer.NewDeliveryStore(store)
+	deliveries := deliveryledger.NewDeliveryStore(store)
 	deliveries.MaxAttempts = cfg.WebhookAttempts
 	// R22：运营状态保留清理由 worker 统一执行，按保留期分批删除已完成的
 	// outbox/投递/收据/操作回执，未完成投递及其原始事件始终受保护。
-	retentionSweeper, err := consumer.NewRetentionSweeper(
-		consumer.NewGormRetentionStore(store), cfg.RetentionPeriod, cfg.RetentionBatch, cfg.RetentionInterval,
+	retentionSweeper, err := deliveryledger.NewRetentionSweeper(
+		deliveryledger.NewGormRetentionStore(store), cfg.RetentionPeriod, cfg.RetentionBatch, cfg.RetentionInterval,
 	)
 	if err != nil {
 		return fmt.Errorf("create retention sweeper: %w", err)
@@ -203,10 +204,10 @@ func runWithConfig(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	return runWorkerLifecycle(ctx, queue, sqlDB, logger, func(run *workerRun) error {
 		run.Go("outbox relay", relay.Run)
 		run.Go("delivery retry scanner", func(ctx context.Context) error {
-			return deliveries.RunRetryScanner(ctx, dispatcher, 15*time.Second, logger)
+			return deliveries.RunRetryScanner(ctx, dispatcher.Handle, 15*time.Second, logger)
 		})
 		run.Go("operational retention sweeper", func(ctx context.Context) error {
-			return retentionSweeper.Run(ctx, func(report consumer.RetentionReport, err error) {
+			return retentionSweeper.Run(ctx, func(report deliveryledger.RetentionReport, err error) {
 				if err != nil {
 					logger.Error("retention sweep failed", "error", err)
 					return

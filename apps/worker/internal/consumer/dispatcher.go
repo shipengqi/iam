@@ -10,18 +10,11 @@ import (
 	"strings"
 
 	"github.com/iam-platform/iam/packages/go/notify"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/mail"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/sms"
 )
-
-// DeliverySink 是持久化投递台账的窄接口。生产装配使用 *DeliveryStore，
-// 单测可以用内存 fake 验证回执身份与计划顺序。
-type DeliverySink interface {
-	Plan(ctx context.Context, event mq.Event, targets []DeliveryTarget) ([]DeliveryRecord, error)
-	Mark(ctx context.Context, record DeliveryRecord, status string, deliveryErr error) error
-	Pending(ctx context.Context, tenantID, eventID string) (int64, error)
-}
 
 // Dispatcher 按事件类型分发到审计、通知与 Webhook 处理器。
 type Dispatcher struct {
@@ -30,9 +23,8 @@ type Dispatcher struct {
 	SMS       sms.Sender
 	Webhooks  WebhookStore
 	Deliverer *Deliverer
-	// Deliveries is optional for unit tests. Production wiring always provides
-	// it so every external target has an independent, durable delivery record.
-	Deliveries DeliverySink
+	// Deliveries is required: every external target has a durable delivery record.
+	Deliveries deliveryledger.DeliverySink
 }
 
 // Topics 是 worker 订阅的主题。
@@ -40,11 +32,14 @@ var Topics = []string{"audit", "notification", "webhook"}
 
 // sideEffect returns the delivery status and error for one target. An empty
 // status defaults to succeeded/failed from the error.
-type sideEffect func(DeliveryTarget) (string, error)
+type sideEffect func(deliveryledger.DeliveryTarget) (string, error)
 
 // Handle 处理单条 MQ 事件。返回错误表示消费失败，由 MQ 重试；审计落库与收据
 // 同事务，已成功的目标会在重投时跳过。
 func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
+	if d == nil || d.Deliveries == nil {
+		return errors.New("consumer: delivery store is not configured")
+	}
 	switch event.Type {
 	case mq.EventAuditLogged:
 		var audit notify.AuditEvent
@@ -59,7 +54,7 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 		}
 		if d.Audit != nil {
 			if err := d.Audit.SaveAudit(ctx, audit, event); err != nil {
-				if errors.Is(err, ErrReceiptConflict) {
+				if errors.Is(err, deliveryledger.ErrReceiptConflict) {
 					return nil // isolated conflict, acknowledged without side effects
 				}
 				return err
@@ -77,7 +72,7 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 		}
 		if d.Audit != nil {
 			if err := d.Audit.SaveAudit(ctx, audit, event); err != nil {
-				if errors.Is(err, ErrReceiptConflict) {
+				if errors.Is(err, deliveryledger.ErrReceiptConflict) {
 					return nil
 				}
 				return err
@@ -96,7 +91,7 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 		return d.sendNotification(ctx, event, note)
 
 	case mq.EventWebhook:
-		var delivery WebhookDelivery
+		var delivery deliveryledger.WebhookDelivery
 		if err := json.Unmarshal(event.Payload, &delivery); err != nil {
 			return fmt.Errorf("consumer: decode webhook delivery: %w", err)
 		}
@@ -108,25 +103,19 @@ func (d *Dispatcher) Handle(ctx context.Context, event mq.Event) error {
 		sub, err := d.webhookSubscription(ctx, event.TenantID, delivery.WebhookID)
 		if err != nil {
 			if errors.Is(err, ErrWebhookSubscriptionGone) {
-				if d.Deliveries == nil {
-					return nil
-				}
 				// Settle any delivery records left pending by the previous
 				// configuration as cancelled. With no current target every
 				// open record for this event is an orphan.
-				return d.deliver(ctx, event, nil, func(DeliveryTarget) (string, error) {
+				return d.deliver(ctx, event, nil, func(deliveryledger.DeliveryTarget) (string, error) {
 					return "", nil
 				})
 			}
 			return err
 		}
 		if !sub.Wants(delivery.Event.Type) {
-			return nil
+			return d.deliver(ctx, event, nil, func(deliveryledger.DeliveryTarget) (string, error) { return "", nil })
 		}
-		if d.Deliveries == nil {
-			return d.Deliverer.Deliver(ctx, sub, delivery.Event)
-		}
-		return d.deliver(ctx, event, []DeliveryTarget{webhookTarget(sub)}, func(target DeliveryTarget) (string, error) {
+		return d.deliver(ctx, event, []deliveryledger.DeliveryTarget{webhookTarget(sub)}, func(target deliveryledger.DeliveryTarget) (string, error) {
 			return "", d.Deliverer.DeliverOnce(ctx, sub, delivery.Event)
 		})
 
@@ -181,30 +170,16 @@ func (d *Dispatcher) fanoutWebhooks(ctx context.Context, event mq.Event) error {
 	if err != nil {
 		return err
 	}
-	if d.Deliveries == nil {
-		var errs []string
-		for _, sub := range subs {
-			if err := d.Deliverer.Deliver(ctx, sub, event); err != nil {
-				errs = append(errs, err.Error())
-			}
-		}
-		if len(errs) > 0 {
-			return fmt.Errorf("consumer: webhook fanout: %s", strings.Join(errs, "; "))
-		}
-		return nil
-	}
 
-	targets := make(map[string]DeliveryTarget, len(subs))
-	ordered := make([]DeliveryTarget, 0, len(subs))
+	ordered := make([]deliveryledger.DeliveryTarget, 0, len(subs))
 	for _, sub := range subs {
 		if !sub.Wants(event.Type) {
 			continue
 		}
 		target := webhookTarget(sub)
-		targets[target.TargetKey] = target
 		ordered = append(ordered, target)
 	}
-	return d.deliver(ctx, event, ordered, func(target DeliveryTarget) (string, error) {
+	return d.deliver(ctx, event, ordered, func(target deliveryledger.DeliveryTarget) (string, error) {
 		// The target label is the subscription ID; recover the subscription
 		// with the same stable key used for the delivery record.
 		for _, sub := range subs {
@@ -212,32 +187,29 @@ func (d *Dispatcher) fanoutWebhooks(ctx context.Context, event mq.Event) error {
 				return "", d.Deliverer.DeliverOnce(ctx, sub, event)
 			}
 		}
-		return DeliveryFailed, fmt.Errorf("consumer: webhook subscription %s no longer active", target.Target)
+		return deliveryledger.DeliveryFailed, fmt.Errorf("consumer: webhook subscription %s no longer active", target.Target)
 	})
 }
 
-func webhookTarget(sub WebhookSubscription) DeliveryTarget {
+func webhookTarget(sub WebhookSubscription) deliveryledger.DeliveryTarget {
 	// The URL/secret is not copied into the delivery table. The target key
 	// includes the URL so a reconfigured subscription is a distinct target,
 	// while the operator-visible label stays the subscription ID.
-	target := NewDeliveryTarget("webhook", sub.ID+"|"+sub.URL)
+	target := deliveryledger.NewDeliveryTarget("webhook", sub.ID+"|"+sub.URL)
 	target.Target = sub.ID
 	return target
 }
 
-func notificationTarget(note notify.Notification) DeliveryTarget {
+func notificationTarget(note notify.Notification) deliveryledger.DeliveryTarget {
 	sum := sha256.Sum256([]byte(note.Channel + "|" + note.To + "|" + note.Template))
 	label := note.Channel + ":" + hex.EncodeToString(sum[:8])
-	return NewDeliveryTarget(note.Channel, label)
+	return deliveryledger.NewDeliveryTarget(note.Channel, label)
 }
 
 // deliver plans durable target records, executes only due ones and records
 // each result independently. A conflict is acknowledged without side effects.
-func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []DeliveryTarget, send sideEffect) error {
-	if d.Deliveries == nil {
-		return errors.New("consumer: delivery store is not configured")
-	}
-	byKey := make(map[string]DeliveryTarget, len(targets))
+func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []deliveryledger.DeliveryTarget, send sideEffect) error {
+	byKey := make(map[string]deliveryledger.DeliveryTarget, len(targets))
 	for _, target := range targets {
 		byKey[target.TargetKey] = target
 	}
@@ -245,13 +217,13 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 	// still reach the same receipt as the claim module. Keep the envelope
 	// untouched for Plan: writing the derived ID back would change its
 	// fingerprint and turn the shared audit receipt into a conflict.
-	eventID, err := ClaimID(event)
+	eventID, err := deliveryledger.ClaimID(event)
 	if err != nil {
 		return err
 	}
 	due, err := d.Deliveries.Plan(ctx, event, targets)
 	if err != nil {
-		if errors.Is(err, ErrReceiptConflict) {
+		if errors.Is(err, deliveryledger.ErrReceiptConflict) {
 			return nil
 		}
 		return err
@@ -264,18 +236,18 @@ func (d *Dispatcher) deliver(ctx context.Context, event mq.Event, targets []Deli
 			// pending. Mark it terminal and keep delivering sibling targets
 			// instead of failing the whole event forever.
 			orphanErr := fmt.Errorf("consumer: delivery target for record %s is no longer active", record.ID)
-			if markErr := d.Deliveries.Mark(ctx, record, DeliveryCancelled, orphanErr); markErr != nil {
+			if markErr := d.Deliveries.Mark(ctx, record, deliveryledger.DeliveryCancelled, orphanErr); markErr != nil {
 				return markErr
 			}
 			continue
 		}
 		status, err := send(target)
 		if status == "" {
-			status = DeliverySucceeded
+			status = deliveryledger.DeliverySucceeded
 			if err != nil {
-				status = DeliveryFailed
+				status = deliveryledger.DeliveryFailed
 				if errors.Is(err, notify.ErrDeliveryUnknown) {
-					status = DeliveryUnknown
+					status = deliveryledger.DeliveryUnknown
 				}
 			}
 		}
@@ -313,10 +285,7 @@ func (d *Dispatcher) sendNotification(ctx context.Context, event mq.Event, note 
 	send := func(ctx context.Context) error {
 		return (notify.Delivery{Mailer: d.Mailer, SMS: d.SMS}).Send(ctx, note)
 	}
-	if d.Deliveries == nil {
-		return send(ctx)
-	}
-	return d.deliver(ctx, event, []DeliveryTarget{notificationTarget(note)}, func(DeliveryTarget) (string, error) {
+	return d.deliver(ctx, event, []deliveryledger.DeliveryTarget{notificationTarget(note)}, func(deliveryledger.DeliveryTarget) (string, error) {
 		return "", send(ctx)
 	})
 }

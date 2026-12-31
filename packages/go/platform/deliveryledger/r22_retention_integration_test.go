@@ -1,4 +1,4 @@
-package consumer_test
+package deliveryledger_test
 
 import (
 	"context"
@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iam-platform/iam/apps/worker/internal/consumer"
 	"github.com/iam-platform/iam/packages/go/platform/db"
+	"github.com/iam-platform/iam/packages/go/platform/deliveryledger"
 	"github.com/iam-platform/iam/packages/go/platform/mq"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 	"gorm.io/gorm"
@@ -77,14 +77,14 @@ func TestR22RetentionSweepProtectsUnfinishedWork(t *testing.T) {
 	oldPublished := old
 	recentPublished := recent
 
-	delivery := []consumer.DeliveryRecord{
-		{ID: "dr_old_ok_" + suffix, TenantID: tenantID, EventID: "evt_old_ok", Kind: "webhook", TargetKey: "k1", Status: consumer.DeliverySucceeded, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
-		{ID: "dr_old_cancel_" + suffix, TenantID: tenantID, EventID: "evt_old_cancel", Kind: "webhook", TargetKey: "k2", Status: consumer.DeliveryCancelled, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
-		{ID: "dr_old_abandon_" + suffix, TenantID: tenantID, EventID: "evt_old_abandon", Kind: "webhook", TargetKey: "k3", Status: consumer.DeliveryAbandoned, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
-		{ID: "dr_old_pending_" + suffix, TenantID: tenantID, EventID: "evt_old_pending", Kind: "webhook", TargetKey: "k4", Status: consumer.DeliveryPending, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
-		{ID: "dr_old_failed_" + suffix, TenantID: tenantID, EventID: "evt_old_failed", Kind: "webhook", TargetKey: "k5", Status: consumer.DeliveryFailed, Attempts: 1, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
-		{ID: "dr_old_unknown_" + suffix, TenantID: tenantID, EventID: "evt_old_unknown", Kind: "sms", TargetKey: "k6", Status: consumer.DeliveryUnknown, Attempts: 1, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
-		{ID: "dr_recent_ok_" + suffix, TenantID: tenantID, EventID: "evt_recent_ok", Kind: "webhook", TargetKey: "k7", Status: consumer.DeliverySucceeded, NextAttemptAt: recent, CreatedAt: recent, UpdatedAt: recent},
+	delivery := []deliveryledger.DeliveryRecord{
+		{ID: "dr_old_ok_" + suffix, TenantID: tenantID, EventID: "evt_old_ok", Kind: "webhook", TargetKey: "k1", Status: deliveryledger.DeliverySucceeded, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
+		{ID: "dr_old_cancel_" + suffix, TenantID: tenantID, EventID: "evt_old_cancel", Kind: "webhook", TargetKey: "k2", Status: deliveryledger.DeliveryCancelled, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
+		{ID: "dr_old_abandon_" + suffix, TenantID: tenantID, EventID: "evt_old_abandon", Kind: "webhook", TargetKey: "k3", Status: deliveryledger.DeliveryAbandoned, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
+		{ID: "dr_old_pending_" + suffix, TenantID: tenantID, EventID: "evt_old_pending", Kind: "webhook", TargetKey: "k4", Status: deliveryledger.DeliveryPending, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
+		{ID: "dr_old_failed_" + suffix, TenantID: tenantID, EventID: "evt_old_failed", Kind: "webhook", TargetKey: "k5", Status: deliveryledger.DeliveryFailed, Attempts: 1, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
+		{ID: "dr_old_unknown_" + suffix, TenantID: tenantID, EventID: "evt_old_unknown", Kind: "sms", TargetKey: "k6", Status: deliveryledger.DeliveryUnknown, Attempts: 1, NextAttemptAt: old, CreatedAt: old, UpdatedAt: old},
+		{ID: "dr_recent_ok_" + suffix, TenantID: tenantID, EventID: "evt_recent_ok", Kind: "webhook", TargetKey: "k7", Status: deliveryledger.DeliverySucceeded, NextAttemptAt: recent, CreatedAt: recent, UpdatedAt: recent},
 	}
 	if err := gdb.Create(&delivery).Error; err != nil {
 		t.Fatalf("seed delivery records: %v", err)
@@ -108,19 +108,19 @@ func TestR22RetentionSweepProtectsUnfinishedWork(t *testing.T) {
 		ID: "evt_recent_ok", Type: mq.EventAuditLogged, TenantID: tenantID,
 		Payload: json.RawMessage(`{"id":"evt_recent_ok"}`), OccurredAt: recent,
 	}
-	recentFingerprint, err := consumer.EventFingerprint(recentEvent)
+	recentFingerprint, err := deliveryledger.EventFingerprint(recentEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	receipts := []consumer.ConsumerReceipt{
-		{EventID: "evt_old_ok", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h1", Status: consumer.ReceiptDelivering, CreatedAt: old},
-		{EventID: "evt_old_cancel", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h2", Status: consumer.ReceiptDelivering, CreatedAt: old},
-		{EventID: "evt_old_abandon", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h3", Status: consumer.ReceiptAudited, CreatedAt: old, CompletedAt: &completed},
-		{EventID: "evt_old_pending", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h4", Status: consumer.ReceiptDelivering, CreatedAt: old},
-		{EventID: "evt_old_failed", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h5", Status: consumer.ReceiptDelivering, CreatedAt: old},
-		{EventID: "evt_old_unknown", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h6", Status: consumer.ReceiptDelivering, CreatedAt: old},
-		{EventID: "evt_recent_ok", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: recentFingerprint, Status: consumer.ReceiptDelivering, CreatedAt: recent},
+	receipts := []deliveryledger.ConsumerReceipt{
+		{EventID: "evt_old_ok", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h1", Status: deliveryledger.ReceiptDelivering, CreatedAt: old},
+		{EventID: "evt_old_cancel", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h2", Status: deliveryledger.ReceiptDelivering, CreatedAt: old},
+		{EventID: "evt_old_abandon", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h3", Status: deliveryledger.ReceiptAudited, CreatedAt: old, CompletedAt: &completed},
+		{EventID: "evt_old_pending", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h4", Status: deliveryledger.ReceiptDelivering, CreatedAt: old},
+		{EventID: "evt_old_failed", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h5", Status: deliveryledger.ReceiptDelivering, CreatedAt: old},
+		{EventID: "evt_old_unknown", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: "h6", Status: deliveryledger.ReceiptDelivering, CreatedAt: old},
+		{EventID: "evt_recent_ok", TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged, PayloadHash: recentFingerprint, Status: deliveryledger.ReceiptDelivering, CreatedAt: recent},
 	}
 	if err := gdb.Create(&receipts).Error; err != nil {
 		t.Fatalf("seed consumer receipts: %v", err)
@@ -141,8 +141,8 @@ func TestR22RetentionSweepProtectsUnfinishedWork(t *testing.T) {
 		t.Fatalf("seed operation records: %v", err)
 	}
 
-	sweeper, err := consumer.NewRetentionSweeper(
-		consumer.NewGormRetentionStore(db.New(gdb)), 24*time.Hour, 2, time.Hour,
+	sweeper, err := deliveryledger.NewRetentionSweeper(
+		deliveryledger.NewGormRetentionStore(db.New(gdb)), 24*time.Hour, 2, time.Hour,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +164,7 @@ func TestR22RetentionSweepProtectsUnfinishedWork(t *testing.T) {
 		t.Fatalf("deleted operation records = %d, want 5 (batched)", report.OperationRecords)
 	}
 
-	var remainingDeliveries []consumer.DeliveryRecord
+	var remainingDeliveries []deliveryledger.DeliveryRecord
 	if err := gdb.Where("tenant_id = ?", tenantID).Order("id").Find(&remainingDeliveries).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestR22RetentionSweepProtectsUnfinishedWork(t *testing.T) {
 		}
 	}
 
-	var remainingReceipts []consumer.ConsumerReceipt
+	var remainingReceipts []deliveryledger.ConsumerReceipt
 	if err := gdb.Where("tenant_id = ?", tenantID).Order("event_id").Find(&remainingReceipts).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestR22RetentionSweepProtectsUnfinishedWork(t *testing.T) {
 	}
 
 	// 清理后重试扫描仍能取回受保护事件的原始信封。
-	deliveries := consumer.NewDeliveryStore(db.New(gdb))
+	deliveries := deliveryledger.NewDeliveryStore(db.New(gdb))
 	due, err := deliveries.DueEvents(context.Background(), now, 100)
 	if err != nil {
 		t.Fatalf("DueEvents after sweep: %v", err)
@@ -249,7 +249,7 @@ func TestR22RetentionSweepProtectsUnfinishedWork(t *testing.T) {
 		t.Fatalf("replay within retention window: %v", err)
 	}
 	var recentReceiptCount int64
-	if err := gdb.Model(&consumer.ConsumerReceipt{}).
+	if err := gdb.Model(&deliveryledger.ConsumerReceipt{}).
 		Where("event_id = ? AND tenant_id = ?", recentEvent.ID, tenantID).
 		Count(&recentReceiptCount).Error; err != nil {
 		t.Fatal(err)
@@ -279,20 +279,20 @@ func TestR22RetentionSweepPerf(t *testing.T) {
 
 	old := now.Add(-72 * time.Hour)
 	oldPublished := old
-	deliveries := make([]consumer.DeliveryRecord, 0, rows)
-	receipts := make([]consumer.ConsumerReceipt, 0, rows)
+	deliveries := make([]deliveryledger.DeliveryRecord, 0, rows)
+	receipts := make([]deliveryledger.ConsumerReceipt, 0, rows)
 	outbox := make([]uow.Outbox, 0, rows)
 	operations := make([]uow.Operation, 0, rows)
 	for i := 0; i < rows; i++ {
 		eventID := fmt.Sprintf("evt_perf_%s_%d", suffix, i)
-		deliveries = append(deliveries, consumer.DeliveryRecord{
+		deliveries = append(deliveries, deliveryledger.DeliveryRecord{
 			ID: fmt.Sprintf("dr_perf_%s_%d", suffix, i), TenantID: tenantID, EventID: eventID,
-			Kind: "webhook", TargetKey: "k", Status: consumer.DeliverySucceeded,
+			Kind: "webhook", TargetKey: "k", Status: deliveryledger.DeliverySucceeded,
 			NextAttemptAt: old, CreatedAt: old, UpdatedAt: old,
 		})
-		receipts = append(receipts, consumer.ConsumerReceipt{
+		receipts = append(receipts, deliveryledger.ConsumerReceipt{
 			EventID: eventID, TenantID: tenantID, Topic: "audit", EventType: mq.EventAuditLogged,
-			PayloadHash: "h", Status: consumer.ReceiptAudited, CreatedAt: old, CompletedAt: &old,
+			PayloadHash: "h", Status: deliveryledger.ReceiptAudited, CreatedAt: old, CompletedAt: &old,
 		})
 		outbox = append(outbox, uow.Outbox{
 			ID: eventID, TenantID: tenantID, Topic: "audit", EventJSON: r22EventJSON(t, eventID, tenantID, old),
@@ -317,8 +317,8 @@ func TestR22RetentionSweepPerf(t *testing.T) {
 		}
 	}
 	before := r22TableSizes(t, gdb, driver)
-	sweeper, err := consumer.NewRetentionSweeper(
-		consumer.NewGormRetentionStore(db.New(gdb)), 24*time.Hour, 500, time.Hour,
+	sweeper, err := deliveryledger.NewRetentionSweeper(
+		deliveryledger.NewGormRetentionStore(db.New(gdb)), 24*time.Hour, 500, time.Hour,
 	)
 	if err != nil {
 		t.Fatal(err)
