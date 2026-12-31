@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
@@ -31,7 +32,7 @@ func TestDataScopeEnforcementRealDB(t *testing.T) {
 	rbacRepo := repository.NewGormRBACRepository(store)
 	resolver := datascope.New(store)
 	orgSvc := service.NewOrgService(orgRepo, uow.New(store), resolver)
-	memberSvc := service.NewMemberService(memberRepo, resolver)
+	memberSvc := service.NewMemberService(memberRepo, resolver, testsupport.NoopLockouts{})
 
 	// Build org tree: a -> {a1, a2}, b.
 	a, a1, a2, b := "dsA"+tid, "dsA1"+tid, "dsA2"+tid, "dsB"+tid

@@ -14,7 +14,7 @@ import (
 
 func TestAdminVerificationBindsConfirmationToCurrentEmail(t *testing.T) {
 	repo := &auditingUserRepo{MemoryUserRepository: repository.NewMemoryUserRepository()}
-	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{}, testsupport.NewMemberStore(repo))
+	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{})
 	svc := service.NewUserService(deps)
 	u, err := svc.Create(userCtx(), service.UserCreateInput{Email: "alice@example.com", Password: "Str0ng!Password"})
 	if err != nil {

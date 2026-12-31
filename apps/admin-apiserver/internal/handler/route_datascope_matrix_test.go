@@ -156,14 +156,14 @@ func TestOrgScopedMemberViewHidesAuthSecurityFieldsAtHTTP(t *testing.T) {
 
 	// Org-scoped router with a failing lockout reader proves lockout RPC is not even called.
 	failingLockout := &suppliedLockouts{err: errors.New("lockout must not be queried for org-scoped read")}
-	orgUserSvc := newUserSvcForTest(userRepo, orgRepo, func(d *service.UserServiceDeps) { d.LockoutReader = failingLockout })
+	orgUserSvc := newUserSvcForTest(userRepo, orgRepo)
 	orgScope := orgOnlyScope{orgs: map[string]bool{"org_a": true}}
 	orgDeps := fullRouterDeps(nil, nil, orgUserSvc, orgRepo, userRepo)
 	orgDeps.Scopes = orgScope
-	orgDeps.MemberSvc = service.NewMemberService(members, orgScope)
+	orgDeps.MemberSvc = service.NewMemberService(members, orgScope, failingLockout)
 	orgRouter := handler.NewRouter(orgDeps)
 
-	for _, path := range []string{"/api/v1/users", "/api/v1/users/" + u.ID} {
+	for _, path := range []string{"/api/v1/users", "/api/v1/users/" + u.ID, "/api/v1/users/export", "/api/v1/orgs/org_a/users", "/api/v1/orgs/org_a/users/export"} {
 		w := doJSONWithOrg(t, orgRouter, http.MethodGet, path, "", "t_1", "org_a")
 		if w.Code != http.StatusOK {
 			t.Fatalf("org-scoped %s: status = %d, want 200; body = %s", path, w.Code, w.Body.String())
@@ -178,9 +178,9 @@ func TestOrgScopedMemberViewHidesAuthSecurityFieldsAtHTTP(t *testing.T) {
 
 	// Tenant-wide router still exposes all three security fields.
 	okLockout := &suppliedLockouts{until: &until}
-	wideUserSvc := newUserSvcForTest(userRepo, orgRepo, func(d *service.UserServiceDeps) { d.LockoutReader = okLockout })
+	wideUserSvc := newUserSvcForTest(userRepo, orgRepo)
 	wideDeps := fullRouterDeps(nil, nil, wideUserSvc, orgRepo, userRepo)
-	wideDeps.MemberSvc = service.NewMemberService(members, testsupport.TenantWideScope{})
+	wideDeps.MemberSvc = service.NewMemberService(members, testsupport.TenantWideScope{}, okLockout)
 	wideRouter := handler.NewRouter(wideDeps)
 
 	w := doJSON(t, wideRouter, http.MethodGet, "/api/v1/users/"+u.ID, "", "t_1")
@@ -201,7 +201,7 @@ func extractMemberViewMap(t *testing.T, path string, w *httptest.ResponseRecorde
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
 		t.Fatal(err)
 	}
-	if path == "/api/v1/users" {
+	if path == "/api/v1/users" || strings.HasSuffix(path, "/export") || strings.HasPrefix(path, "/api/v1/orgs/") {
 		var page struct {
 			Items []map[string]any `json:"items"`
 		}

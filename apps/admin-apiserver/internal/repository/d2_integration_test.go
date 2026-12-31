@@ -30,10 +30,11 @@ func TestD2RealDependencies(t *testing.T) {
 
 	rbacSvc := service.NewRBACAdminService(rbacRepo, userRepo, orgRepo, scopes, catalog)
 	deps := testsupport.UserServiceDeps(userRepo, orgRepo,
-		service.NewTenantService(repository.NewGormTenantRepository(store)), members)
+		service.NewTenantService(repository.NewGormTenantRepository(store)))
 	deps.AssignmentScope = scopes
 	deps.Transaction = testsupport.StoreTransaction{Store: store}
 	userSvc := service.NewUserService(deps)
+	memberSvc := service.NewMemberService(members, scopes, testsupport.NoopLockouts{})
 
 	a := "d2A" + tid
 	a1 := "d2A1" + tid
@@ -135,7 +136,7 @@ func TestD2RealDependencies(t *testing.T) {
 		return b
 	}
 	sourceBinding := bind(opOrg, delegateRole.ID, a, true)
-	bind(opHR, hrRole.ID, "", false)
+	hrBinding := bind(opHR, hrRole.ID, "", false)
 	bind(opTenant, tenantRole.ID, "", false)
 
 	opCtx := domain.WithUser(ctx, opOrg)
@@ -216,7 +217,7 @@ func TestD2RealDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tenant-level HR created and assigned account: %v", err)
 	}
-	if got, err := userRepo.GetOrgs(ctx, created.ID); err != nil || len(got) != 1 || got[0].OrgID != a {
+	if got, err := membership.New(store).List(ctx, created.ID, false); err != nil || len(got) != 1 || got[0].OrgID != a {
 		t.Fatalf("created account memberships = %+v, %v", got, err)
 	}
 	if _, err := userSvc.Create(opCtx, service.UserCreateInput{
@@ -224,27 +225,27 @@ func TestD2RealDependencies(t *testing.T) {
 	}); err == nil {
 		t.Fatal("organization delegate created an account with assigned memberships")
 	}
-	if _, err := userSvc.AddMembership(opCtx, memberB, a); err == nil {
+	if _, err := memberSvc.AddMembership(opCtx, memberB, a); err == nil {
 		t.Fatal("organization delegate added an out-of-scope account relationship")
 	}
-	if _, err := userSvc.AddMembership(hrCtx, memberB, a); err != nil {
+	if _, err := memberSvc.AddMembership(hrCtx, memberB, a); err != nil {
 		t.Fatalf("tenant-level assignment: %v", err)
 	}
-	afterAdd, err := userRepo.GetOrgs(ctx, memberB)
+	afterAdd, err := membership.New(store).List(ctx, memberB, false)
 	if err != nil || len(afterAdd) != 2 {
 		t.Fatalf("assignment must preserve existing B relationship: %+v, %v", afterAdd, err)
 	}
-	if _, err := userSvc.AddMembership(hrCtx, memberB, a); err != nil {
+	if _, err := memberSvc.AddMembership(hrCtx, memberB, a); err != nil {
 		t.Fatalf("repeat assignment must be idempotent: %v", err)
 	}
-	afterRepeat, err := userRepo.GetOrgs(ctx, memberB)
+	afterRepeat, err := membership.New(store).List(ctx, memberB, false)
 	if err != nil || len(afterRepeat) != 2 {
 		t.Fatalf("repeat assignment duplicated a relationship: %+v, %v", afterRepeat, err)
 	}
-	if _, err := userSvc.AddMembership(hrCtx, self, a1); err == nil {
+	if _, err := memberSvc.AddMembership(hrCtx, self, a1); err == nil {
 		t.Fatal("assignment implicitly resumed a suspended membership")
 	}
-	if _, err := userSvc.SetOrgs(opCtx, memberB, []string{a}); err == nil {
+	if _, err := memberSvc.SetOrgs(opCtx, memberB, []string{a}); err == nil {
 		t.Fatal("organization delegate replaced all of an account's memberships")
 	}
 
@@ -292,4 +293,59 @@ func TestD2RealDependencies(t *testing.T) {
 	if !strings.Contains(paths[a11], a1) {
 		t.Fatal("fixture organization path is inconsistent")
 	}
+
+	// Replacement owns the same membership lifecycles without changing shared credentials.
+	beforeReplace, err := userRepo.GetByID(ctx, memberB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced, err := memberSvc.SetOrgs(hrCtx, memberB, []string{a})
+	if err != nil || len(replaced) != 1 || replaced[0].OrgID != a || !replaced[0].IsPrimary {
+		t.Fatalf("tenant replacement: %+v, %v", replaced, err)
+	}
+	afterReplace, err := userRepo.GetByID(ctx, memberB)
+	if err != nil || afterReplace.CredentialVersion != beforeReplace.CredentialVersion || afterReplace.PasswordHash != beforeReplace.PasswordHash {
+		t.Fatalf("membership replacement changed shared credentials: %+v, %v", afterReplace, err)
+	}
+	var endedGrant domain.RoleBinding
+	if err := gdb.First(&endedGrant, "id = ?", outOfScope.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if endedGrant.RevokedAt == nil {
+		t.Fatal("replacement left an ended membership's grant active")
+	}
+	if _, err := memberSvc.SetOrgs(hrCtx, memberB, []string{b, "missing-org"}); err == nil {
+		t.Fatal("replacement accepted a missing organization")
+	}
+	unchanged, err := userRepo.GetByID(ctx, memberB)
+	if err != nil || unchanged.Version != afterReplace.Version {
+		t.Fatalf("failed replacement advanced account: %+v, %v", unchanged, err)
+	}
+	current, err := membership.New(store).List(ctx, memberB, false)
+	if err != nil || len(current) != 1 || current[0].ID != replaced[0].ID {
+		t.Fatalf("failed replacement changed lifecycles: %+v, %v", current, err)
+	}
+
+	// A request's pre-transaction policy memo cannot keep assignment authority after revocation.
+	memoHR := datascope.WithRequestMemo(hrCtx)
+	for _, coordinate := range [][2]string{{"user-org:update", "update"}, {"membership:create", "create"}} {
+		scope, err := scopes.ResolveContext(memoHR, coordinate[0], coordinate[1])
+		if err != nil || !scope.TenantWide {
+			t.Fatalf("pre-revocation assignment scope: %+v, %v", scope, err)
+		}
+	}
+	if err := rbacRepo.DeleteBinding(ctx, hrBinding.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memberSvc.SetOrgs(memoHR, memberB, []string{b}); err == nil {
+		t.Fatal("replacement reused revoked authority from request memo")
+	}
+	if _, err := memberSvc.AddMembership(memoHR, memberB, b); err == nil {
+		t.Fatal("addition reused revoked authority from request memo")
+	}
+	current, err = membership.New(store).List(ctx, memberB, false)
+	if err != nil || len(current) != 1 || current[0].ID != replaced[0].ID {
+		t.Fatalf("revoked assignments changed lifecycles: %+v, %v", current, err)
+	}
+
 }

@@ -103,6 +103,7 @@ cli ─────────────> platform
 2. 依赖装配：`internal/authapp/build.go`、`internal/adminapp/build.go`、worker 的 `config.go`。
 3. HTTP/gRPC 表面：`internal/handler/router.go`、`public_router.go`、`internal/grpcserver/server.go`。
 4. 能力包：`internal/authcompletion`（统一认证完成、待完成挑战与登录交付）、`internal/authz`（HTTP/gRPC 共享的令牌授权与内省判定）、`internal/oauthauthorization`（PAR、授权与同意续接）、`internal/sessionlogout`（共享撤销与 Back-Channel 协调）、`internal/oidc`、`internal/mfa`、`internal/sso`、`internal/datascope`、`internal/appbranding` 等。
+   管理端的 `service.MemberService` 统一成员视图与成员关系读写；`internal/authhost` 适配 auth-service 的锁定状态读取、解锁与邮箱验证请求。
 5. 共享适配器：`packages/go/platform/*`；策略：`packages/go/rbac` 与 `internal/policysnapshot`。
 6. 领域类型：`packages/go/domain/*`。
 7. 测试：同包 `*_test.go`；跨模块用 `make test` / `make test-e2e*`。

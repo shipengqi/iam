@@ -87,8 +87,7 @@ func TestSCIMCreateInactiveAndUsernameOnlyAndPatchRemoveAndGroupClear(t *testing
 	userRepo := repository.NewMemoryUserRepository()
 	orgRepo := repository.NewMemoryOrgRepository()
 	userSvc := service.NewUserService(testsupport.UserServiceDeps(
-		userRepo, orgRepo, protocolTenantPolicies{}, testsupport.NewMemberStore(userRepo),
-	))
+		userRepo, orgRepo, protocolTenantPolicies{}))
 	groupRepo := repository.NewMemorySCIMGroupRepository()
 	plain := "scim-proto-token"
 	sum := sha256.Sum256([]byte(plain))

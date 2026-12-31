@@ -26,7 +26,7 @@ type fakeTokenRepo struct {
 }
 
 func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository) *service.UserService {
-	deps := testsupport.UserServiceDeps(repo, orgRepo, defaultTenantConfigs{}, testsupport.NewMemberStore(repo))
+	deps := testsupport.UserServiceDeps(repo, orgRepo, defaultTenantConfigs{})
 	return service.NewUserService(deps)
 }
 

@@ -38,7 +38,7 @@
 
 ## 5. 装配与失败语义
 
-- `admin-apiserver` 生产装配必须注入 `RBACAdminService.UseDelegation(scopeResolver, catalogRepo)` 与 `UserService.SetAssignmentScope(scopeResolver, memberRepo)`；未装配的测试替身保留旧行为，生产不得依赖该兼容路径。
+- `admin-apiserver` 通过构造器向 `RBACAdminService` 注入权威范围与委派目录，向 `UserService` 注入建号所需的分配范围，向 `MemberService` 注入权威范围、成员仓储与锁定状态读取能力。后续成员新增、全量替换及组织关系读取由 `MemberService` 统一处理；缺少必需依赖在装配期拒绝启动。
 - 新增路由必须显式授予对应权限点；未授予即由路由中间件拒绝，不因为已有其他管理权限自动放行。
 - 无法读取权威范围、目录或成员事实时返回 503 `STATE_UNAVAILABLE`；主体缺失或范围/目录不满足返回 403 `FORBIDDEN`；范围外单对象按接口语义返回 404，不泄漏存在性。
 

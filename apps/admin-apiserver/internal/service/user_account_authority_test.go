@@ -106,10 +106,6 @@ func accountWrites() []accountWrite {
 		{"resendUserEmailVerification", "resendUserEmailVerification", func(s *service.UserService, id string) error {
 			return s.ResendEmailVerification(accountCtx(), id)
 		}},
-		{"getUserOrgs", "getUserOrgs", func(s *service.UserService, id string) error {
-			_, err := s.GetUserOrgs(accountCtx(), id)
-			return err
-		}},
 	}
 }
 

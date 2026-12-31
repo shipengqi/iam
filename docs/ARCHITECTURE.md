@@ -511,7 +511,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 联邦登录分域回跳与一次性继续授权 | 已实现，真实分域浏览器待验收 | [C4 §9](contracts/C4-FEDERATED-BINDING-CONTRACT.md)、§4.2；可信回跳/开放重定向、回调标记与 pages-web 继续授权回归 |
 | RBAC（组织维度、deny 优先、SoD、组→角色、受控委派） | 已验收 | [ADR-0003](adr/0003-controlled-role-delegation.md)、[ADR-0012](adr/0012-group-role-bindings.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md) |
 | 独立平台管理域与跨租户目标 | 已实现，外部部署待验收 | [ADR-0002](adr/0002-independent-platform-administration.md) |
-| 数据范围与成员视图 | 已实现，外部验收待 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)（新增全路由维度强制与组织过滤待真库复跑） |
+| 数据范围、完整成员视图与成员分配模块 | 已实现，外部验收待 | [D1](contracts/D1-DATA-SCOPE-CONTRACT.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md)、[ADR-0001](adr/0001-separate-account-and-organization-membership.md)、[ADR-0015](adr/0015-tenant-only-org-tree-mutations-and-route-data-scope.md)；成员服务统一列表/详情/导出的锁定状态投影与成员关系读写，分配事务复核当前权限，`authhost` 统一远端锁定状态、解锁与邮箱验证适配；全路由、真库与跨服务验收见 [TODO P1-B](TODO.md) |
 | 事件 outbox、审计链、通知与 Webhook | 已实现，真实 broker/HA 待验收 | [F1](contracts/F1-EVENT-DELIVERY-CONTRACT.md)、[F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（Webhook 仅开放可投递事件矩阵；租户锁按需获取与投递收据行锁见 §6.3） |
 | 审计链校验与检查点导出 | 已实现，多租户/大链路压测待 | [F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（管理端单遍全链校验并显式区分链头/检查点；导出按已签名检查点增量校验且 fail-closed；worker 按租户独立超时；篡改/截断/并发追加/检查点不可用回归与 `R20_PERF_TEST` 压测入口） |
 | 运营状态保留与清理 | 已实现，真实 PG/MySQL 大批量清理验收待 | [F2 §4](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（worker 按保留期分批删除已发布且无未完成投递的 outbox、终态投递记录、已完成消费收据与操作回执；未完成投递及其原始事件/收据受保护；保留期即幂等/重放窗口，审计事实不清理；`000042` 清理索引与 `R22_PERF_TEST` 真库压测入口） |

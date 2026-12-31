@@ -128,8 +128,7 @@ func TestSCIMQueryPushdownPerformanceIntegration(t *testing.T) {
 	userRepo := repository.NewGormUserRepository(store)
 	orgRepo := repository.NewGormOrgRepository(store)
 	userSvc := service.NewUserService(testsupport.UserServiceDeps(
-		userRepo, orgRepo, protocolTenantPolicies{}, testsupport.NewMemberStore(userRepo),
-	))
+		userRepo, orgRepo, protocolTenantPolicies{}))
 	prov := userSvc.SCIMProvisioner(repository.NewGormSCIMGroupRepository(store), repository.NewGormSCIMUserExtRepository(store))
 	ctx := domain.WithTenant(context.Background(), tenantID)
 	lister := NewLister(&userSource{provisioner: prov})

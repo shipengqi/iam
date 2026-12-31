@@ -116,7 +116,7 @@ func TestB1UserUpdatePersistsVerificationTimestamps(t *testing.T) {
 func TestB1BindingWriterUsesCurrentMemberLifecycle(t *testing.T) {
 	gdb, ctx, tid, uid := dbtest.New(t)
 	database := db.New(gdb)
-	users := repository.NewGormUserRepository(database)
+	memberStore := membership.New(database)
 	grants := repository.NewGormRBACRepository(database)
 	org := domain.Org{ID: tid + "A", TenantID: tid, Code: "A", Name: "A", Path: "/A"}
 	if err := gdb.Create(&org).Error; err != nil {
@@ -127,10 +127,10 @@ func TestB1BindingWriterUsesCurrentMemberLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	assignment := []domain.UserOrg{{TenantID: tid, UserID: uid, OrgID: org.ID, IsPrimary: true}}
-	if err := users.SetOrgs(ctx, uid, assignment); err != nil {
+	if err := memberStore.Replace(ctx, uid, assignment); err != nil {
 		t.Fatal(err)
 	}
-	members, err := users.GetOrgs(ctx, uid)
+	members, err := memberStore.List(ctx, uid, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,14 +143,14 @@ func TestB1BindingWriterUsesCurrentMemberLifecycle(t *testing.T) {
 	if first.MembershipID == nil || *first.MembershipID != original {
 		t.Fatal("writer trusted a declared source member")
 	}
-	if err := users.SetMembershipStatus(ctx, uid, original, domain.MembershipSuspended); err != nil {
+	if err := memberStore.Transition(ctx, uid, original, domain.MembershipSuspended); err != nil {
 		t.Fatal(err)
 	}
 	denied := domain.RoleBinding{TenantID: tid, UserID: uid, OrgID: org.ID, RoleID: role.ID}
 	if err := grants.CreateBinding(ctx, &denied); err == nil {
 		t.Fatal("paused member received a new grant")
 	}
-	if err := users.SetMembershipStatus(ctx, uid, original, domain.MembershipActive); err != nil {
+	if err := memberStore.Transition(ctx, uid, original, domain.MembershipActive); err != nil {
 		t.Fatal(err)
 	}
 	if err := grants.DeleteBinding(ctx, first.ID); err != nil {
@@ -160,10 +160,10 @@ func TestB1BindingWriterUsesCurrentMemberLifecycle(t *testing.T) {
 	if err := grants.CreateBinding(ctx, &second); err != nil {
 		t.Fatal("explicit regrant failed after revocation")
 	}
-	if err := users.SetOrgs(ctx, uid, nil); err != nil {
+	if err := memberStore.Replace(ctx, uid, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := users.SetOrgs(ctx, uid, assignment); err != nil {
+	if err := memberStore.Replace(ctx, uid, assignment); err != nil {
 		t.Fatal(err)
 	}
 	third := domain.RoleBinding{TenantID: tid, UserID: uid, OrgID: org.ID, RoleID: role.ID}

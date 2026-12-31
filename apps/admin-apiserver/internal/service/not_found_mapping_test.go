@@ -319,7 +319,7 @@ func TestUserBindHandlesIdentifierLookupErrors(t *testing.T) {
 	}
 	injected := errors.New("identifier lookup failed")
 	repo := failingIdentifierRepo{MemoryUserRepository: base, phoneErr: injected, emailErr: injected}
-	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{}, testsupport.NewMemberStore(repo))
+	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{})
 	svc := service.NewUserService(deps)
 
 	if _, err := svc.BindPhone(ctx, "u_1", "13900000009"); !errors.Is(err, injected) {

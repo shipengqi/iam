@@ -11,6 +11,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
 )
@@ -72,7 +73,9 @@ func TestOrgScopedAdminCannotTakeOverForeignUser(t *testing.T) {
 	svc := newUserSvcForTest(userRepo, orgRepo, func(deps *service.UserServiceDeps) {
 		deps.AssignmentScope = orgOnlyScope{orgs: map[string]bool{"org_a": true}}
 	})
-	r := handler.NewRouter(fullRouterDeps(nil, nil, svc, orgRepo, userRepo))
+	deps := fullRouterDeps(nil, nil, svc, orgRepo, userRepo)
+	deps.MemberSvc = service.NewMemberService(testsupport.NewMemberStore(userRepo), orgOnlyScope{orgs: map[string]bool{"org_a": true}}, testsupport.NoopLockouts{})
+	r := handler.NewRouter(deps)
 
 	attempts := []struct {
 		name, method, path, body string

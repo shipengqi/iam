@@ -124,10 +124,8 @@ type fakeLockoutClearer struct{}
 func (fakeLockoutClearer) Clear(context.Context, string, string) error { return nil }
 
 func newUserSvcForTest(repo repository.UserRepository, orgRepo repository.OrgRepository, opts ...func(*service.UserServiceDeps)) *service.UserService {
-	members := testsupport.NewMemberStore(repo)
-	deps := testsupport.UserServiceDeps(repo, orgRepo, defaultTenantConfigs{}, members)
+	deps := testsupport.UserServiceDeps(repo, orgRepo, defaultTenantConfigs{})
 	deps.LockoutClearer = fakeLockoutClearer{}
-	deps.LockoutReader = emptyLockouts{}
 	for _, opt := range opts {
 		opt(&deps)
 	}

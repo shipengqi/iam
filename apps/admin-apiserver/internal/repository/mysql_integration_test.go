@@ -3,6 +3,8 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"os"
 	"testing"
 	"time"
@@ -140,16 +142,16 @@ func TestMySQLRepositoryCRUD(t *testing.T) {
 	if err != nil || count != 0 {
 		t.Fatalf("org count users before bind: %d, %v", count, err)
 	}
-	if err := userRepo.SetOrgs(tenantCtx, user.ID, []domain.UserOrg{{
+	if err := membership.New(store).Replace(tenantCtx, user.ID, []domain.UserOrg{{
 		TenantID: tenant.ID, UserID: user.ID, OrgID: child.ID, IsPrimary: true,
 	}}); err != nil {
 		t.Fatalf("user set orgs: %v", err)
 	}
-	bindings, err := userRepo.GetOrgs(tenantCtx, user.ID)
+	bindings, err := membership.New(store).List(tenantCtx, user.ID, false)
 	if err != nil || len(bindings) != 1 || bindings[0].OrgID != child.ID || !bindings[0].IsPrimary {
 		t.Fatalf("user get orgs: %+v, %v", bindings, err)
 	}
-	orgUsers, err := userRepo.ListByOrg(tenantCtx, child.ID, 0, 10)
+	orgUsers, err := repository.NewGormMemberRepository(store).ListScoped(tenantCtx, datascope.Scope{TenantID: tenant.ID, TenantWide: true}, child.ID, "", "", 0, 10)
 	if err != nil || len(orgUsers) != 1 {
 		t.Fatalf("user list by org: %d, %v", len(orgUsers), err)
 	}

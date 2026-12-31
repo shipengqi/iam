@@ -670,7 +670,7 @@ func (r *Router) listUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	r.writeMemberPage(w, ctx, page)
+	r.writeMemberPage(w, page)
 }
 
 func (r *Router) exportUsers(c *gin.Context) {
@@ -862,7 +862,7 @@ func (r *Router) setUserOrgs(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	bindings, err := r.userSvc.SetOrgs(ctx, c.Param("id"), in.OrgIDs)
+	bindings, err := r.memberSvc.SetOrgs(ctx, c.Param("id"), in.OrgIDs)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -884,7 +884,7 @@ func (r *Router) addMembership(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	bindings, err := r.userSvc.AddMembership(ctx, c.Param("id"), in.OrgID)
+	bindings, err := r.memberSvc.AddMembership(ctx, c.Param("id"), in.OrgID)
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -899,9 +899,7 @@ func (r *Router) getUserOrgs(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	// 直接通过仓储查询，service 层无对应只读方法
-	// 注：此处用 List 的副作用不适用，故在 service 增加 GetUserOrgs
-	bindings, err := r.userSvc.GetUserOrgs(ctx, c.Param("id"))
+	bindings, err := r.memberSvc.GetUserOrgs(ctx, c.Param("id"))
 	if err != nil {
 		response.Fail(w, err)
 		return
@@ -931,7 +929,7 @@ func (r *Router) listOrgUsers(c *gin.Context) {
 		response.Fail(w, err)
 		return
 	}
-	r.writeMemberPage(w, ctx, page)
+	r.writeMemberPage(w, page)
 }
 
 func (r *Router) exportOrgUsers(c *gin.Context) {

@@ -97,7 +97,7 @@ func newSCIMFixture(t *testing.T) *scimFixture {
 	txn := &markingTransaction{}
 
 	deps := testsupport.UserServiceDeps(users, repository.NewMemoryOrgRepository(),
-		defaultTenantConfigs{}, testsupport.NewMemberStore(users))
+		defaultTenantConfigs{})
 	deps.Transaction = txn
 	userSvc := service.NewUserService(deps)
 

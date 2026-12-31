@@ -79,8 +79,7 @@ func withTransaction(tx service.TransactionRunner) userServiceOption {
 func newUserService(opts ...userServiceOption) (*service.UserService, *repository.MemoryUserRepository, *repository.MemoryOrgRepository) {
 	ur := repository.NewMemoryUserRepository()
 	or := repository.NewMemoryOrgRepository()
-	members := testsupport.NewMemberStore(ur)
-	deps := testsupport.UserServiceDeps(ur, or, defaultTenantConfigs{}, members)
+	deps := testsupport.UserServiceDeps(ur, or, defaultTenantConfigs{})
 	deps.LockoutClearer = &capturingLockoutClearer{}
 	for _, opt := range opts {
 		opt(&deps)
@@ -149,7 +148,7 @@ func TestUserCreateDuplicateIdentifiers(t *testing.T) {
 }
 
 func TestUserCreateWithOrgAssignment(t *testing.T) {
-	svc, _, or := newUserService()
+	svc, users, or := newUserService()
 	// 先建组织
 	orgSvc := service.NewOrgService(or, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{})
 	org, _ := orgSvc.Create(userCtx(), service.OrgCreateInput{Name: "研发", Code: "rd"})
@@ -160,7 +159,7 @@ func TestUserCreateWithOrgAssignment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindings, _ := svc.SetOrgs(userCtx(), u.ID, []string{org.ID})
+	bindings, _ := service.NewMemberService(testsupport.NewMemberStore(users), testsupport.TenantWideScope{}, testsupport.NoopLockouts{}).GetUserOrgs(userCtx(), u.ID)
 	if len(bindings) != 1 || !bindings[0].IsPrimary {
 		t.Fatalf("bindings = %+v", bindings)
 	}
@@ -553,7 +552,7 @@ func TestUserServiceRequiresAssignmentScopeAtConstruction(t *testing.T) {
 		}
 	}()
 	repo := repository.NewMemoryUserRepository()
-	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{}, testsupport.NewMemberStore(repo))
+	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{})
 	deps.AssignmentScope = nil
 	_ = service.NewUserService(deps)
 }

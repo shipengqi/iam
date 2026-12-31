@@ -28,7 +28,7 @@ func TestManagementPasswordWritesUseCurrentTenantPolicy(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			repo := repository.NewMemoryUserRepository()
 			policies := &changingTenantConfigs{cfg: domain.DefaultTenantConfig()}
-			deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), policies, testsupport.NewMemberStore(repo))
+			deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), policies)
 			svc := service.NewUserService(deps)
 			prov := svc.SCIMProvisioner(repository.NewMemorySCIMGroupRepository(), repository.NewMemorySCIMUserExtRepository())
 			u, err := svc.Create(userCtx(), service.UserCreateInput{Email: "old@example.com", Password: "OldStr0ng!Password"})
@@ -90,6 +90,6 @@ func TestManagementPasswordWriteWithoutPolicySourceFailsClosed(t *testing.T) {
 		}
 	}()
 	repo := repository.NewMemoryUserRepository()
-	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), nil, testsupport.NewMemberStore(repo))
+	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), nil)
 	_ = service.NewUserService(deps)
 }

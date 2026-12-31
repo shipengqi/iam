@@ -81,7 +81,7 @@ func TestMemberReadKeepsIndependentFieldScopes(t *testing.T) {
 		},
 		roles: map[string][]string{"u1": {"A:role-a", "B:role-b"}},
 	}
-	read := newMemberRead(port, nil)
+	read := newMemberRead(port, nil, emptyMemberLockouts{})
 	members := scopeOf("A", "B")
 	roles := scopeOf("A")
 	views, err := read.project(context.Background(), memberScopes{members: members, roles: roles, canReadRoles: true}, memberReadUsers("u1"))
@@ -109,7 +109,7 @@ func TestMemberReadDisjointScopesStayDisjoint(t *testing.T) {
 		},
 		roles: map[string][]string{"u1": {"A:role-a", "B:role-b"}},
 	}
-	read := newMemberRead(port, nil)
+	read := newMemberRead(port, nil, emptyMemberLockouts{})
 	views, err := read.project(context.Background(), memberScopes{
 		members: scopeOf("A"), roles: scopeOf("B"), canReadRoles: true,
 	}, memberReadUsers("u1"))
@@ -131,7 +131,7 @@ func TestMemberReadTenantWideRoleScopeAndHiddenPrimary(t *testing.T) {
 		},
 		roles: map[string][]string{"u1": {"A:role-a", "tenant-role"}},
 	}
-	read := newMemberRead(port, nil)
+	read := newMemberRead(port, nil, emptyMemberLockouts{})
 	tenantWide := datascope.Scope{TenantID: "t1", TenantWide: true}
 	views, err := read.project(context.Background(), memberScopes{
 		members: scopeOf("A"), roles: tenantWide, canReadRoles: true,
@@ -149,7 +149,7 @@ func TestMemberReadTenantWideRoleScopeAndHiddenPrimary(t *testing.T) {
 
 func TestMemberReadGroupsReadsForWholePage(t *testing.T) {
 	port := &memberReadPortStub{roles: map[string][]string{"u1": {"A:role-a"}}}
-	read := newMemberRead(port, nil)
+	read := newMemberRead(port, nil, emptyMemberLockouts{})
 	users := memberReadUsers("u1", "u2", "u3", "u4", "u5")
 	views, err := read.project(context.Background(), memberScopes{
 		members: scopeOf("A"), roles: scopeOf("A"), canReadRoles: true,
@@ -170,7 +170,7 @@ func TestMemberReadGroupsReadsForWholePage(t *testing.T) {
 
 func TestMemberReadWithoutRolePermissionOmitsRoles(t *testing.T) {
 	port := &memberReadPortStub{roles: map[string][]string{"u1": {"A:role-a"}}}
-	read := newMemberRead(port, nil)
+	read := newMemberRead(port, nil, emptyMemberLockouts{})
 	views, err := read.project(context.Background(), memberScopes{members: scopeOf("A")}, memberReadUsers("u1"))
 	if err != nil {
 		t.Fatal(err)
@@ -203,12 +203,12 @@ func TestLastLoginOnlyInTenantWideView(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			port := &memberReadPortStub{memberships: map[string][]domain.UserOrg{}}
-			read := newMemberRead(port, lastLoginResolver{scope: tc.scope})
+			read := newMemberRead(port, lastLoginResolver{scope: tc.scope}, emptyMemberLockouts{})
 			scopes, err := read.scopes(context.Background(), "getUser")
 			if err != nil {
 				t.Fatal(err)
 			}
-			views, err := read.project(context.Background(), scopes, users)
+			views, err := read.project(memberCtx(), scopes, users)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -285,7 +285,7 @@ func TestMemberReadResolvesSemanticPermissionCoordinates(t *testing.T) {
 		scope:     datascope.Scope{TenantID: "t1", TenantWide: true},
 		roleScope: scopeOf("A"),
 	}
-	read := newMemberRead(&memberReadPortStub{}, resolver)
+	read := newMemberRead(&memberReadPortStub{}, resolver, emptyMemberLockouts{})
 	if _, err := read.scopes(memberCtx(), "getUser"); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestMemberReadResolvesSemanticPermissionCoordinates(t *testing.T) {
 // TestMemberReadFailsClosedOnUndeclaredRoute proves an HTTP template or an
 // unknown route ID can never become a policy object.
 func TestMemberReadFailsClosedOnUndeclaredRoute(t *testing.T) {
-	read := newMemberRead(&memberReadPortStub{}, &recordingResolver{})
+	read := newMemberRead(&memberReadPortStub{}, &recordingResolver{}, emptyMemberLockouts{})
 	_, err := read.scopes(context.Background(), "/api/v1/users")
 	if err == nil {
 		t.Fatal("undeclared route must fail closed")
@@ -315,7 +315,7 @@ func TestMemberReadFailsClosedOnUndeclaredRoute(t *testing.T) {
 // declared coordinate is org-user:read/read.
 func TestMemberServiceListUsesRouteCoordinate(t *testing.T) {
 	resolver := &recordingResolver{scope: datascope.Scope{TenantID: "t1", TenantWide: true}}
-	svc := NewMemberService(&memberRepoStub{}, resolver)
+	svc := NewMemberService(&memberRepoStub{}, resolver, emptyMemberLockouts{})
 	if _, err := svc.List(memberCtx(), "listOrgUsers", "", "", "", 0, 10); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestMemberReadExcludesEndedMembershipsAndHidesSecurityFieldsForOrgScope(t *
 		},
 	}
 
-	read := newMemberRead(port, &recordingResolver{})
+	read := newMemberRead(port, &recordingResolver{}, emptyMemberLockouts{})
 	views, err := read.project(memberCtx(), memberScopes{members: scopeOf("A")}, []domain.User{u})
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +403,7 @@ func TestMemberReadExcludesEndedMembershipsAndHidesSecurityFieldsForOrgScope(t *
 func TestSetMembershipStatusUsesRouteCoordinate(t *testing.T) {
 	resolver := &recordingResolver{scope: scopeOf("A")}
 	repo := &memberRepoStub{}
-	svc := NewMemberService(repo, resolver)
+	svc := NewMemberService(repo, resolver, emptyMemberLockouts{})
 	if err := svc.SetMembershipStatus(memberCtx(), "setMembershipStatus", "m1", domain.MembershipSuspended); err != nil {
 		t.Fatal(err)
 	}
@@ -412,5 +412,70 @@ func TestSetMembershipStatusUsesRouteCoordinate(t *testing.T) {
 	}
 	if !repo.transitionScope.Allows("A") {
 		t.Fatalf("repository got empty transition scope: %+v", repo.transitionScope)
+	}
+}
+
+// emptyMemberLockouts supplies complete authoritative unlocked state in tests.
+type emptyMemberLockouts struct{}
+
+func (emptyMemberLockouts) Read(_ context.Context, _ string, ids []string) (map[string]*time.Time, error) {
+	out := make(map[string]*time.Time, len(ids))
+	for _, id := range ids {
+		out[id] = nil
+	}
+	return out, nil
+}
+func (s *memberRepoStub) ReplaceMemberships(context.Context, datascope.Scope, string, []domain.UserOrg) error {
+	return nil
+}
+
+func TestMemberAssignmentsUseTheirOwnTenantPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name, resource, action string
+		call                   func(*MemberService) error
+	}{
+		{"replace", "user-org:update", "update", func(s *MemberService) error { _, err := s.SetOrgs(memberCtx(), "u1", []string{"A"}); return err }},
+		{"add", "membership:create", "create", func(s *MemberService) error { _, err := s.AddMembership(memberCtx(), "u1", "A"); return err }},
+		{"read", "user-org:read", "read", func(s *MemberService) error { _, err := s.GetUserOrgs(memberCtx(), "u1"); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &recordingResolver{scope: datascope.Scope{TenantID: "t1", TenantWide: true}}
+			svc := NewMemberService(&memberRepoStub{}, resolver, emptyMemberLockouts{})
+			if err := tc.call(svc); err != nil {
+				t.Fatal(err)
+			}
+			if resolver.resource != tc.resource || resolver.action != tc.action {
+				t.Fatalf("coordinate = %s/%s, want %s/%s", resolver.resource, resolver.action, tc.resource, tc.action)
+			}
+			resolver.scope = scopeOf("A")
+			var apiErr *response.APIError
+			if err := tc.call(svc); !errors.As(err, &apiErr) || apiErr.Code != response.CodeForbidden {
+				t.Fatalf("organization authority must not allow tenant assignments: %v", err)
+			}
+		})
+	}
+}
+
+type countingMemberLockouts struct{ calls int }
+
+func (c *countingMemberLockouts) Read(context.Context, string, []string) (map[string]*time.Time, error) {
+	c.calls++
+	return nil, errors.New("empty page must not read lockout state")
+}
+
+func TestEmptyMemberPagesDoNotReadLockoutState(t *testing.T) {
+	reader := &countingMemberLockouts{}
+	resolver := &recordingResolver{scope: datascope.Scope{TenantID: "t1", TenantWide: true}}
+	svc := NewMemberService(&memberRepoStub{}, resolver, reader)
+	page, err := svc.List(memberCtx(), "listUsers", "", "", "", 0, 10)
+	if err != nil || page.Items == nil || len(page.Items) != 0 {
+		t.Fatalf("empty list: %+v, %v", page, err)
+	}
+	items, err := svc.Export(memberCtx(), "exportUsers", "")
+	if err != nil || items == nil || len(items) != 0 {
+		t.Fatalf("empty export: %+v, %v", items, err)
+	}
+	if reader.calls != 0 {
+		t.Fatalf("empty reads made %d RPCs", reader.calls)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	fedbinding "github.com/iam-platform/iam/packages/go/platform/federation"
+	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"github.com/iam-platform/iam/packages/go/platform/uow"
 )
 
@@ -48,13 +49,23 @@ func (TenantWideScope) scope(ctx context.Context) (datascope.Scope, error) {
 // membership lifecycle rows that membership writes create and answers reads
 // inside the scope it is given.
 type MemberStore struct {
-	users repository.UserRepository
-	mu    sync.RWMutex
-	rows  map[string][]domain.UserOrg
+	users       repository.UserRepository
+	assignments memoryAssignments
+	mu          sync.RWMutex
+	rows        map[string][]domain.UserOrg
+}
+
+type memoryAssignments interface {
+	GetOrgs(context.Context, string) ([]domain.UserOrg, error)
+	SetOrgs(context.Context, string, []domain.UserOrg) error
 }
 
 func NewMemberStore(users repository.UserRepository) *MemberStore {
-	return &MemberStore{users: users, rows: map[string][]domain.UserOrg{}}
+	assignments, ok := users.(memoryAssignments)
+	if !ok {
+		panic("testsupport: in-memory membership storage is required")
+	}
+	return &MemberStore{users: users, assignments: assignments, rows: map[string][]domain.UserOrg{}}
 }
 
 func (m *MemberStore) ListScoped(ctx context.Context, _ datascope.Scope, orgID, q, status string, offset, limit int) ([]domain.User, error) {
@@ -159,7 +170,7 @@ func (m *MemberStore) memberships(userID string) []domain.UserOrg {
 	m.mu.RLock()
 	explicit := append([]domain.UserOrg(nil), m.rows[userID]...)
 	m.mu.RUnlock()
-	stored, _ := m.users.GetOrgs(context.Background(), userID)
+	stored, _ := m.assignments.GetOrgs(context.Background(), userID)
 	seen := make(map[string]bool, len(explicit)+len(stored))
 	out := make([]domain.UserOrg, 0, len(explicit)+len(stored))
 	for _, rows := range [][]domain.UserOrg{stored, explicit} {
@@ -172,6 +183,19 @@ func (m *MemberStore) memberships(userID string) []domain.UserOrg {
 		}
 	}
 	return out
+}
+
+func (m *MemberStore) ReplaceMemberships(ctx context.Context, scope datascope.Scope, userID string, desired []domain.UserOrg) error {
+	if !scope.TenantWide {
+		return membership.ErrScope
+	}
+	if err := m.assignments.SetOrgs(ctx, userID, desired); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	delete(m.rows, userID)
+	m.mu.Unlock()
+	return nil
 }
 
 // The remaining adapters are deliberately tiny: they satisfy the real ports
@@ -261,15 +285,14 @@ func (NoopDelegationCatalog) Revoke(context.Context, string) error {
 
 // UserServiceDeps builds one complete, in-memory dependency value. Callers
 // override individual adapter fields when the test asserts that side effect.
-func UserServiceDeps(repo repository.UserRepository, orgRepo repository.OrgRepository, policies service.TenantConfigReader,
-	members repository.MemberRepository) service.UserServiceDeps {
+func UserServiceDeps(repo repository.UserRepository, orgRepo repository.OrgRepository, policies service.TenantConfigReader) service.UserServiceDeps {
 	return service.UserServiceDeps{
 		Repo: repo, OrgRepo: orgRepo, Policies: policies,
-		LockoutReader: NoopLockouts{}, Verification: NoopVerification{},
-		Revocation: platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
-		Publisher:  NoopPublisher{}, Reporter: NoopReporter{},
-		AssignmentScope: TenantWideScope{}, Members: members,
-		LockoutClearer: NoopClearer{}, Transaction: NoopTransaction{},
+		Verification: NoopVerification{},
+		Revocation:   platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), time.Hour),
+		Publisher:    NoopPublisher{}, Reporter: NoopReporter{},
+		AssignmentScope: TenantWideScope{},
+		LockoutClearer:  NoopClearer{}, Transaction: NoopTransaction{},
 		Recorder: NoopUOW{},
 	}
 }
@@ -280,7 +303,7 @@ func RouterDeps(tenantSvc *service.TenantService, orgSvc *service.OrgService,
 	userSvc *service.UserService, members repository.MemberRepository) handler.RouterDeps {
 	return handler.RouterDeps{
 		TenantSvc: tenantSvc, OrgSvc: orgSvc, UserSvc: userSvc,
-		MemberSvc:    service.NewMemberService(members, TenantWideScope{}),
+		MemberSvc:    service.NewMemberService(members, TenantWideScope{}, NoopLockouts{}),
 		ABACSvc:      service.NewABACService(nil, nil),
 		RBACAdminSvc: service.NewRBACAdminService(nil, repository.NewMemoryUserRepository(), repository.NewMemoryOrgRepository(), TenantWideScope{}, NoopDelegationCatalog{}),
 		GroupGrantSvc: func() *service.GroupGrantService {

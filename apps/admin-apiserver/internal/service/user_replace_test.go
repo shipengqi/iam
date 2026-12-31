@@ -69,7 +69,7 @@ func newSCIMProvisioner(t *testing.T, tx ...service.TransactionRunner) (*service
 	}
 	reasons := newReasonCapture()
 	publisher := &capturingPublisher{}
-	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{}, testsupport.NewMemberStore(repo))
+	deps := testsupport.UserServiceDeps(repo, repository.NewMemoryOrgRepository(), defaultTenantConfigs{})
 	deps.Revocation = platformcred.New(reasons, platformcred.NewMemoryReporter(), time.Hour)
 	deps.Publisher = publisher
 	if len(tx) > 0 && tx[0] != nil {

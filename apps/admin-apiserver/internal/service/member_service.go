@@ -37,10 +37,6 @@ type MemberView struct {
 	tenantWide      bool
 }
 
-// IsTenantWide reports whether this projection was authorized for tenant-wide
-// account security visibility.
-func (v MemberView) IsTenantWide() bool { return v.tenantWide }
-
 func (v MemberView) MarshalJSON() ([]byte, error) {
 	if v.tenantWide {
 		type tenantWideView struct {
@@ -93,11 +89,10 @@ type MemberOrgView struct {
 }
 
 type MemberPage struct {
-	Items      []MemberView `json:"items"`
-	Total      int64        `json:"total"`
-	Offset     int          `json:"offset"`
-	Limit      int          `json:"limit"`
-	TenantWide bool         `json:"-"`
+	Items  []MemberView `json:"items"`
+	Total  int64        `json:"total"`
+	Offset int          `json:"offset"`
+	Limit  int          `json:"limit"`
 }
 
 // MemberService composes authoritative policy scope with repository reads.
@@ -109,11 +104,11 @@ type MemberService struct {
 	read *memberRead
 }
 
-func NewMemberService(repo repository.MemberRepository, resolver ScopeResolver) *MemberService {
-	if repo == nil || resolver == nil {
+func NewMemberService(repo repository.MemberRepository, resolver ScopeResolver, lockouts MemberLockoutReader) *MemberService {
+	if repo == nil || resolver == nil || lockouts == nil {
 		panic("service: incomplete MemberService dependencies")
 	}
-	return &MemberService{repo: repo, resolver: resolver, read: newMemberRead(repo, resolver)}
+	return &MemberService{repo: repo, resolver: resolver, read: newMemberRead(repo, resolver, lockouts)}
 }
 
 func (s *MemberService) List(ctx context.Context, routeID, orgID, q, status string, offset, limit int) (*MemberPage, error) {
@@ -139,7 +134,6 @@ func (s *MemberService) List(ctx context.Context, routeID, orgID, q, status stri
 	}
 	return &MemberPage{
 		Items: views, Total: total, Offset: page.Offset, Limit: page.Limit,
-		TenantWide: scopes.members.TenantWide,
 	}, nil
 }
 

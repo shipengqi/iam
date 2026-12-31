@@ -1,4 +1,4 @@
-package emailverification
+package authhost
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 )
 
 type fakeClient struct {
+	Client
 	result *authpb.SendEmailVerificationResponse
 	err    error
 }

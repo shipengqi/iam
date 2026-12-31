@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -30,10 +31,11 @@ type memberScopes struct {
 type memberRead struct {
 	repo     memberReadPort
 	resolver ScopeResolver
+	lockouts MemberLockoutReader
 }
 
-func newMemberRead(repo memberReadPort, resolver ScopeResolver) *memberRead {
-	return &memberRead{repo: repo, resolver: resolver}
+func newMemberRead(repo memberReadPort, resolver ScopeResolver, lockouts MemberLockoutReader) *memberRead {
+	return &memberRead{repo: repo, resolver: resolver, lockouts: lockouts}
 }
 
 // scopes derives member visibility and role-query permission from the same
@@ -81,6 +83,13 @@ func (r *memberRead) project(ctx context.Context, scopes memberScopes, users []d
 			return nil, mapMemberError(err)
 		}
 	}
+	var locks map[string]*time.Time
+	if scopes.members.TenantWide {
+		locks, err = r.lockoutStates(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
 	out := make([]MemberView, 0, len(users))
 	for _, u := range users {
 		orgs := make([]MemberOrgView, 0)
@@ -109,6 +118,7 @@ func (r *memberRead) project(ctx context.Context, scopes memberScopes, users []d
 		// 账号认证安全信息（验证状态、锁定状态、最近登录）只在租户级管理视图返回；
 		// 组织级成员查询按 ADR-0001 / ADR-0015 / D1 契约省略。
 		if scopes.members.TenantWide {
+			view.LockedUntil = locks[u.ID]
 			view.EmailVerifiedAt = u.EmailVerifiedAt
 			view.LastLoginAt = u.LastLoginAt
 		}

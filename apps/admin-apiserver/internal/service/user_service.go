@@ -15,7 +15,6 @@ import (
 	"github.com/iam-platform/iam/packages/go/domain"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/db"
-	"github.com/iam-platform/iam/packages/go/platform/membership"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhistory"
 	"github.com/iam-platform/iam/packages/go/platform/passwordleak"
 	"github.com/iam-platform/iam/packages/go/platform/response"
@@ -43,18 +42,15 @@ func mapConflict(err error, message string) error {
 	return err
 }
 
-// UserService handles the shared User Account and Organization Membership
-// write intents. The module owns a UserAccount write module and the
-// authoritative assignment scope; neither is optional at construction.
+// UserService owns shared User Account writes. Initial memberships are part
+// of the atomic create intent; subsequent membership operations belong to MemberService.
 type UserService struct {
-	lockoutReader   UserLockoutReader
 	verification    EmailVerificationRequester
 	repo            repository.UserRepository
 	orgRepo         repository.OrgRepository
 	policies        TenantConfigReader
 	account         *UserAccount
 	scopes          ScopeResolver
-	members         repository.MemberRepository
 	leakChecker     domain.PasswordLeakChecker
 	passwordHistory *passwordhistory.Service
 	recorder        AuditRecorder
@@ -66,13 +62,11 @@ type UserServiceDeps struct {
 	Repo            repository.UserRepository
 	OrgRepo         repository.OrgRepository
 	Policies        TenantConfigReader
-	LockoutReader   UserLockoutReader
 	Verification    EmailVerificationRequester
 	Revocation      platformcred.SubjectRevocation
 	Publisher       EventPublisher
 	Reporter        EventReporter
 	AssignmentScope ScopeResolver
-	Members         repository.MemberRepository
 	LockoutClearer  LockoutClearer
 	Transaction     TransactionRunner
 	LeakChecker     domain.PasswordLeakChecker
@@ -122,15 +116,15 @@ func defaultPasswordHistory(service *passwordhistory.Service) *passwordhistory.S
 
 func NewUserService(deps UserServiceDeps) *UserService {
 	if deps.Repo == nil || deps.OrgRepo == nil || deps.Policies == nil ||
-		deps.LockoutReader == nil || deps.Verification == nil ||
-		deps.AssignmentScope == nil || deps.Members == nil || deps.Recorder == nil {
+		deps.Verification == nil ||
+		deps.AssignmentScope == nil || deps.Recorder == nil {
 		panic("service: incomplete UserService dependencies")
 	}
 	return &UserService{
 		repo: deps.Repo, orgRepo: deps.OrgRepo, policies: deps.Policies,
-		lockoutReader: deps.LockoutReader, verification: deps.Verification,
-		scopes: deps.AssignmentScope, members: deps.Members,
-		recorder: deps.Recorder,
+		verification: deps.Verification,
+		scopes:       deps.AssignmentScope,
+		recorder:     deps.Recorder,
 		// nil 是显式的「仅离线字典」测试/本地 seam；生产装配注入 HIBP checker。
 		leakChecker:     defaultLeakChecker(deps.LeakChecker),
 		passwordHistory: defaultPasswordHistory(deps.PasswordHistory),
@@ -155,7 +149,6 @@ const (
 	routeLogoutAllUser      = "logoutAllUser"
 	routeResendEmailVerify  = "resendUserEmailVerification"
 	routeMarkEmailVerified  = "markUserEmailVerified"
-	routeGetUserOrgs        = "getUserOrgs"
 )
 
 // accountAuthority is the single gate for writes that change an existing
@@ -386,16 +379,6 @@ func (s *UserService) List(ctx context.Context, offset, limit int) ([]domain.Use
 		return nil, err
 	}
 	return s.repo.List(ctx, page.Offset, page.Limit)
-}
-
-func (s *UserService) ListByOrg(ctx context.Context, orgID string, offset, limit int) ([]domain.User, error) {
-	if strings.TrimSpace(orgID) == "" {
-		return nil, response.NewAPIError(response.CodeValidation, "org_id is required", nil)
-	}
-	if _, err := s.orgRepo.GetByID(ctx, orgID); err != nil {
-		return nil, mapNotFound(err, "org not found")
-	}
-	return s.repo.ListByOrg(ctx, orgID, offset, limit)
 }
 
 // Update 更新用户基础字段（不含凭据与状态）。
@@ -634,88 +617,6 @@ func (s *UserService) BindEmail(ctx context.Context, id, email string) (*domain.
 			return false, nil
 		},
 	})
-}
-
-// SetOrgs 全量替换用户组织关联，只允许租户级分配权限执行。
-func (s *UserService) SetOrgs(ctx context.Context, id string, orgIDs []string) ([]domain.UserOrg, error) {
-	if _, err := s.assignmentScope(ctx, ReplaceOrgsRoute); err != nil {
-		return nil, err
-	}
-	return s.assignOrgs(ctx, id, orgIDs)
-}
-
-// AddMembership 只新增一个组织关系：保留其他组织、授权与共享凭据。
-// 已存在有效关系时幂等返回；暂停关系不会被隐式恢复。
-func (s *UserService) AddMembership(ctx context.Context, userID, orgID string) ([]domain.UserOrg, error) {
-	orgID = strings.TrimSpace(orgID)
-	if orgID == "" {
-		return nil, response.NewAPIError(response.CodeValidation, "org_id is required", nil)
-	}
-	scope, err := s.assignmentScope(ctx, AssignRoute)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := s.repo.GetByID(ctx, userID); err != nil {
-		return nil, mapNotFound(err, "user not found")
-	}
-	if err := s.members.AddMembership(ctx, scope, userID, orgID); err != nil {
-		switch {
-		case errors.Is(err, membership.ErrScope), errors.Is(err, repository.ErrNotFound):
-			return nil, response.NewAPIError(response.CodeNotFound, "organization not found", nil)
-		case err == membership.ErrInvalid:
-			return nil, response.NewAPIError(response.CodeValidation, "membership cannot be implicitly resumed", nil)
-		default:
-			return nil, err
-		}
-	}
-	return s.repo.GetOrgs(ctx, userID)
-}
-
-// GetUserOrgs 返回用户的组织关联。账号的组织关系是跨组织可见性事实：
-// 组织级管理员不能借它枚举其他组织的关系，因此与写入口使用同一道租户级闸门。
-func (s *UserService) GetUserOrgs(ctx context.Context, id string) ([]domain.UserOrg, error) {
-	if err := s.accountAuthority(ctx, routeGetUserOrgs); err != nil {
-		return nil, err
-	}
-	if _, err := s.repo.GetByID(ctx, id); err != nil {
-		return nil, mapNotFound(err, "user not found")
-	}
-	return s.repo.GetOrgs(ctx, id)
-}
-
-func (s *UserService) assignOrgs(ctx context.Context, userID string, orgIDs []string) ([]domain.UserOrg, error) {
-	if _, err := s.repo.GetByID(ctx, userID); err != nil {
-		return nil, mapNotFound(err, "user not found")
-	}
-	tenantID, err := db.ResolveTenant(ctx)
-	if err != nil {
-		return nil, err
-	}
-	seen := map[string]bool{}
-	bindings := make([]domain.UserOrg, 0, len(orgIDs))
-	primarySet := false
-	for i, orgID := range orgIDs {
-		if seen[orgID] {
-			return nil, response.NewAPIError(response.CodeValidation, "duplicate org_id", nil)
-		}
-		seen[orgID] = true
-		if _, err := s.orgRepo.GetByID(ctx, orgID); err != nil {
-			return nil, mapNotFound(err, "org not found: "+orgID)
-		}
-		bindings = append(bindings, domain.UserOrg{
-			TenantID: tenantID, UserID: userID, OrgID: orgID, IsPrimary: i == 0,
-		})
-		if i == 0 {
-			primarySet = true
-		}
-	}
-	if len(bindings) > 0 && !primarySet {
-		return nil, response.NewAPIError(response.CodeValidation, "primary org required", nil)
-	}
-	if err := s.repo.SetOrgs(ctx, userID, bindings); err != nil {
-		return nil, err
-	}
-	return s.repo.GetOrgs(ctx, userID)
 }
 
 type UserCreateInput struct {

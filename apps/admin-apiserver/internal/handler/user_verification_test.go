@@ -1,12 +1,12 @@
 package handler_test
 
 import (
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"context"
 	"encoding/json"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	authpb "github.com/iam-platform/iam/packages/go/proto"
 	"google.golang.org/grpc"
@@ -93,8 +93,10 @@ func TestVerificationResponseUsesTheMemberReadProjection(t *testing.T) {
 	orgs := repository.NewMemoryOrgRepository()
 	until := time.Now().Add(time.Hour).UTC()
 	reader := &suppliedLockouts{until: &until}
-	svc := newUserSvcForTest(repo, orgs, func(deps *service.UserServiceDeps) { deps.LockoutReader = reader })
-	router := handler.NewRouter(fullRouterDeps(nil, service.NewOrgService(orgs, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{}), svc, orgs, repo))
+	svc := newUserSvcForTest(repo, orgs)
+	deps := fullRouterDeps(nil, service.NewOrgService(orgs, testsupport.NoopUnitOfWork{}, testsupport.TenantWideScope{}), svc, orgs, repo)
+	deps.MemberSvc = service.NewMemberService(testsupport.NewMemberStore(repo), testsupport.TenantWideScope{}, reader)
+	router := handler.NewRouter(deps)
 	user, err := svc.Create(domain.WithTenant(context.Background(), "t_1"), service.UserCreateInput{
 		Email: "alice@example.com", Password: "Str0ng!Pass",
 	})

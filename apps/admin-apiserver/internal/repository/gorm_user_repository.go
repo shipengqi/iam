@@ -173,24 +173,6 @@ func (r *GormUserRepository) List(ctx context.Context, offset, limit int) ([]dom
 	return list, err
 }
 
-func (r *GormUserRepository) ListByOrg(ctx context.Context, orgID string, offset, limit int) ([]domain.User, error) {
-	// JOIN user_orgs 后两表都有 tenant_id：表限定由 TenantOf 从结构上生成，
-	// 不再由调用方手写，从根本上消除 HANDOFF §292 的歧义复发点。
-	spec, err := db.TenantOf(ctx, "users")
-	if err != nil {
-		return nil, err
-	}
-	s, err := r.store.Query(ctx, spec)
-	if err != nil {
-		return nil, err
-	}
-	var list []domain.User
-	err = s.Joins("JOIN user_orgs ON user_orgs.user_id = users.id AND user_orgs.tenant_id = users.tenant_id").
-		Where("user_orgs.org_id = ? AND user_orgs.ended_at IS NULL", orgID).
-		Offset(offset).Limit(limit).Find(&list).Error
-	return list, err
-}
-
 // userUpdateColumns 是成功 CAS 后写入的全部可变列。验证时间也属于账号资料：
 // 遗漏它们会让「管理员确认邮箱」看起来成功、回读却是 null，也会让改绑后的
 // 新邮箱/手机号继续继承旧的已验证状态。
@@ -350,21 +332,6 @@ func (r *GormUserRepository) ExistsByEmail(ctx context.Context, email string) (b
 }
 func (r *GormUserRepository) ExistsByUsername(ctx context.Context, username string) (bool, error) {
 	return r.existsByField(ctx, "username", username)
-}
-
-func (r *GormUserRepository) SetOrgs(ctx context.Context, userID string, bindings []domain.UserOrg) error {
-	return membership.New(r.store).Replace(ctx, userID, bindings)
-}
-
-func (r *GormUserRepository) GetOrgs(ctx context.Context, userID string) ([]domain.UserOrg, error) {
-	return membership.New(r.store).List(ctx, userID, false)
-}
-
-func (r *GormUserRepository) SetMembershipStatus(ctx context.Context, userID, id, status string) error {
-	return membership.New(r.store).Transition(ctx, userID, id, status)
-}
-func (r *GormUserRepository) MembershipHistory(ctx context.Context, userID string) ([]domain.UserOrg, error) {
-	return membership.New(r.store).List(ctx, userID, true)
 }
 
 var _ UserRepository = (*GormUserRepository)(nil)

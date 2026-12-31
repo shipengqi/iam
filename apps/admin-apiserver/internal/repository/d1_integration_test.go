@@ -10,6 +10,7 @@ import (
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/db/dbtest"
@@ -25,7 +26,7 @@ func TestD1RealDependencies(t *testing.T) {
 	repo := repository.NewGormMemberRepository(store)
 	rbacRepo := repository.NewGormRBACRepository(store)
 	resolver := datascope.New(store)
-	svc := service.NewMemberService(repo, resolver)
+	svc := service.NewMemberService(repo, resolver, testsupport.NoopLockouts{})
 
 	a := "d1A" + tid
 	a1 := "d1A1" + tid

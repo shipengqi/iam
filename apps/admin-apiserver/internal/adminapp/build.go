@@ -14,11 +14,10 @@ import (
 
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/appselfservice"
 	internalauth "github.com/iam-platform/iam/apps/admin-apiserver/internal/auth"
+	"github.com/iam-platform/iam/apps/admin-apiserver/internal/authhost"
 	admincred "github.com/iam-platform/iam/apps/admin-apiserver/internal/credentialrevocation"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/datascope"
-	"github.com/iam-platform/iam/apps/admin-apiserver/internal/emailverification"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/handler"
-	adminlockout "github.com/iam-platform/iam/apps/admin-apiserver/internal/lockout"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/repository"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/scim"
 	"github.com/iam-platform/iam/apps/admin-apiserver/internal/service"
@@ -43,10 +42,8 @@ type AuthClient interface {
 	// ValidateToken 解析 token 的权威身份（含 client_id），供应用自助面判定
 	// 「调用方就是这个应用」。
 	ValidateToken(context.Context, *authpb.ValidateTokenRequest, ...grpc.CallOption) (*authpb.ValidateTokenResponse, error)
-	emailverification.Client
-	GetUserLockouts(context.Context, *authpb.GetUserLockoutsRequest, ...grpc.CallOption) (*authpb.GetUserLockoutsResponse, error)
+	authhost.Client
 	RevokeUserTokens(context.Context, *authpb.RevokeUserTokensRequest, ...grpc.CallOption) (*authpb.RevokeUserTokensResponse, error)
-	ClearLockout(context.Context, *authpb.ClearLockoutRequest, ...grpc.CallOption) (*authpb.ClearLockoutResponse, error)
 }
 
 // storeTransaction is the production adapter for compound account writes.
@@ -119,21 +116,20 @@ func Build(infra Infra) (*App, error) {
 	orgRepo := repository.NewGormOrgRepository(store)
 	memberRepo := repository.NewGormMemberRepository(store)
 	scopeResolver := datascope.New(store)
-	memberSvc := service.NewMemberService(memberRepo, scopeResolver)
+	authHost := authhost.New(infra.AuthClient)
+	memberSvc := service.NewMemberService(memberRepo, scopeResolver, authHost)
 	tokenRepo := repository.NewGormSCIMTokenRepository(store)
 
 	tenantRepo := repository.NewGormTenantRepository(store)
 	tenantSvc := service.NewTenantService(tenantRepo)
 	userSvc := service.NewUserService(service.UserServiceDeps{
 		Repo: userRepo, OrgRepo: orgRepo, Policies: tenantSvc,
-		LockoutReader: adminlockout.NewGRPCReader(infra.AuthClient),
-		Verification:  emailverification.New(infra.AuthClient),
-		Revocation:    admincred.NewAccountRevoker(infra.AuthClient),
-		Publisher:     service.NewUserEventPublisher(infra.Queue),
+		Verification:    authHost,
+		Revocation:      admincred.NewAccountRevoker(infra.AuthClient),
+		Publisher:       service.NewUserEventPublisher(infra.Queue),
 		Reporter:        service.SlogEventReporter{},
 		AssignmentScope: scopeResolver,
-		Members:         memberRepo,
-		LockoutClearer:  adminlockout.NewGRPCClearer(infra.AuthClient),
+		LockoutClearer:  authHost,
 		Transaction:     storeTransaction{store: store},
 		LeakChecker:     infra.LeakChecker,
 		PasswordHistory: passwordhistory.New(passwordhistory.NewGormStore(store)),

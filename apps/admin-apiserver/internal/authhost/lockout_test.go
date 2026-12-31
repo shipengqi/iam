@@ -1,4 +1,4 @@
-package lockout
+package authhost
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 )
 
 type fakeClearClient struct {
+	Client
 	resp    *authpb.ClearLockoutResponse
 	err     error
 	last    *authpb.ClearLockoutRequest
@@ -27,7 +28,7 @@ func (f *fakeClearClient) ClearLockout(ctx context.Context, in *authpb.ClearLock
 // ADMIN-26: 跨服务调用必须带单次超时，避免对端卡死拖住管理面请求。
 func TestGRPCClearerAppliesPerCallTimeout(t *testing.T) {
 	fake := &fakeClearClient{resp: &authpb.ClearLockoutResponse{Cleared: true}}
-	if err := NewGRPCClearer(fake).Clear(context.Background(), "t1", "u1"); err != nil {
+	if err := New(fake).Clear(context.Background(), "t1", "u1"); err != nil {
 		t.Fatalf("clear lockout: %v", err)
 	}
 	deadline, ok := fake.lastCtx.Deadline()
@@ -43,22 +44,22 @@ func TestGRPCClearerAppliesPerCallTimeout(t *testing.T) {
 }
 
 func TestGRPCClearerFailsClosed(t *testing.T) {
-	if err := NewGRPCClearer(nil).Clear(context.Background(), "t1", "u1"); err == nil {
+	if err := New(nil).Clear(context.Background(), "t1", "u1"); err == nil {
 		t.Fatal("nil client must fail")
 	}
-	if err := (&GRPCClearer{}).Clear(context.Background(), "t1", "u1"); err == nil {
+	if err := (&Adapter{}).Clear(context.Background(), "t1", "u1"); err == nil {
 		t.Fatal("nil receiver/client must fail")
 	}
 	notConfirmed := &fakeClearClient{resp: &authpb.ClearLockoutResponse{Cleared: false}}
-	if err := NewGRPCClearer(notConfirmed).Clear(context.Background(), "t1", "u1"); err == nil {
+	if err := New(notConfirmed).Clear(context.Background(), "t1", "u1"); err == nil {
 		t.Fatal("unconfirmed clear must fail")
 	}
 	nilResp := &fakeClearClient{}
-	if err := NewGRPCClearer(nilResp).Clear(context.Background(), "t1", "u1"); err == nil {
+	if err := New(nilResp).Clear(context.Background(), "t1", "u1"); err == nil {
 		t.Fatal("nil response must fail")
 	}
 	down := errors.New("transport down")
-	if err := NewGRPCClearer(&fakeClearClient{err: down}).Clear(context.Background(), "t1", "u1"); !errors.Is(err, down) {
+	if err := New(&fakeClearClient{err: down}).Clear(context.Background(), "t1", "u1"); !errors.Is(err, down) {
 		t.Fatalf("transport error must propagate, got %v", err)
 	}
 }

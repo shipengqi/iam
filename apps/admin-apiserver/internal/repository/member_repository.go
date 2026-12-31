@@ -23,6 +23,7 @@ type MemberRepository interface {
 	RolesForUsers(ctx context.Context, scope datascope.Scope, userIDs []string) (map[string][]string, error)
 	TransitionMembership(ctx context.Context, scope datascope.Scope, membershipID, status string) error
 	AddMembership(ctx context.Context, scope datascope.Scope, userID, orgID string) error
+	ReplaceMemberships(ctx context.Context, scope datascope.Scope, userID string, desired []domain.UserOrg) error
 }
 
 type GormMemberRepository struct {
@@ -251,7 +252,26 @@ func (r *GormMemberRepository) AddMembership(ctx context.Context, scope datascop
 	if scope.Empty() && !scope.TenantWide {
 		return ErrNotFound
 	}
-	return r.members.AddScoped(ctx, userID, orgID, scope.Allows)
+	return r.store.Within(ctx, nil, func(ctx context.Context) error {
+		if err := datascope.NewGate(datascope.New(r.store)).RequireTenantWide(ctx, "addMembership", "member assignment requires tenant-level authority"); err != nil {
+			return err
+		}
+		return r.members.AddScoped(ctx, userID, orgID, scope.Allows)
+	})
+}
+
+// ReplaceMemberships rechecks assignment authority within the same transaction
+// as account locking, organization validation, lifecycle changes and outbox.
+func (r *GormMemberRepository) ReplaceMemberships(ctx context.Context, scope datascope.Scope, userID string, desired []domain.UserOrg) error {
+	if !scope.TenantWide {
+		return membership.ErrScope
+	}
+	return r.store.Within(ctx, nil, func(ctx context.Context) error {
+		if err := datascope.NewGate(datascope.New(r.store)).RequireTenantWide(ctx, "setUserOrgs", "member assignment requires tenant-level authority"); err != nil {
+			return err
+		}
+		return r.members.Replace(ctx, userID, desired)
+	})
 }
 
 var _ MemberRepository = (*GormMemberRepository)(nil)
