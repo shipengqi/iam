@@ -8,13 +8,9 @@ import { INTENTS, ROUTES } from "./admin-contract.generated.ts";
 import { t } from "./i18n/index.ts";
 import { IAMError } from "./console-error.ts";
 import { createMemoryEffects } from "./memory-effects.ts";
-import { writeTarget } from "./write-pending.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import {
   WRITE_REGISTRY,
-  buildWriteSpec,
-  createHttpWritePort,
-  invalidatedCollections,
   type HttpTransport,
 } from "./write-registry.ts";
 import type { WriteIntent } from "./write-ports.ts";
@@ -40,7 +36,7 @@ function harness(options: { connected?: boolean; respond?: (call: RecordedCall) 
   const mod = createAdminWriteModule({
     isConnected: () => options.connected ?? true,
     effects,
-    http: createHttpWritePort(transport),
+    transport,
   });
   return { mod, calls, effects };
 }
@@ -158,7 +154,7 @@ test("USER_PASSWORD_RESET 自动生成强密码并仅在服务端成功后揭示
   assert.equal(anon.effects.revealed.length, 0);
 });
 
-test("动态 label、localOnly 拒绝与行级 writeTarget 解析保持正确", async () => {
+test("动态 label 与 localOnly 拒绝保持正确", async () => {
   const { mod, calls, effects } = harness();
   await mod.write("USER_STATUS", { id: "u1", status: "disabled" });
   await mod.write("USER_STATUS", { id: "u1", status: "active" });
@@ -170,9 +166,7 @@ test("动态 label、localOnly 拒绝与行级 writeTarget 解析保持正确", 
   assert.equal(localRes.code, "FEATURE_UNAVAILABLE");
   assert.equal(calls.length, 2);
 
-  const memSpec = buildWriteSpec("ORG_MEMBERSHIP_STATUS", { orgId: "o1", membershipId: "m42", status: "suspended" });
-  assert.equal(writeTarget(memSpec), "m42");
-  assert.deepEqual(invalidatedCollections("PERMISSION_DELETE"), ["permissions", "roles"]);
+
 });
 
 test("api.ts 保持严格只读（不含任何 POST/PUT/PATCH/DELETE 写方法）", () => {

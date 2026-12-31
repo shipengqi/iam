@@ -6,29 +6,28 @@
 // 杜绝手写 method 或平行表漂移。
 
 import { t } from "./i18n/index.ts";
-import { INTENTS, ROUTES, path, type PathVars } from "./admin-contract.generated.ts";
+import type { PathVars } from "./admin-contract.generated.ts";
 import { toBackendScope } from "./scope.ts";
 import { accountStatusToWire, clientStatusToWire, webhookStatusToWire } from "./status.ts";
 import type { LoadedCollection } from "./origins.ts";
 import type {
   HttpTransport,
-  HttpWritePort,
   LiveIntent,
   LocalOnlyIntent,
   OneTimeCredential,
   WriteIntent,
   WriteParams,
-  WriteSpec,
 } from "./write-ports.ts";
 
 export type { HttpTransport };
 
-interface WireRequest {
+export interface WireRequest {
   vars?: PathVars;
   body?: unknown;
 }
 
-interface LiveIntentEntry<K extends LiveIntent> {
+export interface LiveIntentEntry<K extends WriteIntent> {
+  target: ((params: WriteParams[K]) => string | null) | null;
   invalidates: readonly LoadedCollection[];
   request: (params: WriteParams[K]) => WireRequest;
   prepare?: (params: WriteParams[K]) => WriteParams[K];
@@ -37,6 +36,7 @@ interface LiveIntentEntry<K extends LiveIntent> {
 }
 
 interface LocalOnlyIntentEntry<K extends LocalOnlyIntent> {
+  target: ((params: WriteParams[K]) => string | null) | null;
   invalidates: readonly LoadedCollection[];
   label?: (params: WriteParams[K]) => string;
   gapMessage?: () => string;
@@ -86,6 +86,7 @@ function extractClientSecret(value: unknown): OneTimeCredential | null {
 export const WRITE_REGISTRY: WriteRegistry = {
   // ── 组织与成员关系 ────────────────────────────────────────────────────────
   ORG_CREATE: {
+    target: (p) => p.name,
     invalidates: ["orgs"],
     request: (input) => ({
       body: {
@@ -96,6 +97,7 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   ORG_MOVE: {
+    target: (p) => p.id,
     invalidates: ["orgs"],
     request: ({ id, parentId }) => ({
       vars: { id },
@@ -103,14 +105,17 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   ORG_MFA_SAVE: {
+    target: (p) => p.id,
     invalidates: ["orgMfa"],
     request: ({ id, policy }) => ({ vars: { id }, body: policy }),
   },
   ORG_DELETE: {
+    target: (p) => p.id,
     invalidates: ["orgs", "users", "roles"],
     request: ({ id }) => ({ vars: { id } }),
   },
   ORG_MEMBERSHIP_STATUS: {
+    target: (p) => p.membershipId,
     invalidates: ["users", "orgs"],
     label: ({ status }) => (status === "suspended" ? "暂停组织成员关系" : "恢复组织成员关系"),
     request: ({ orgId, membershipId, status }) => ({
@@ -121,6 +126,7 @@ export const WRITE_REGISTRY: WriteRegistry = {
 
   // ── 租户共享用户账号 ──────────────────────────────────────────────────────
   USER_CREATE: {
+    target: (p) => p.name,
     invalidates: ["users"],
     request: (input) => ({
       body: {
@@ -133,6 +139,7 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   USER_UPDATE: {
+    target: (p) => p.id,
     invalidates: ["users"],
     request: ({ id, patch }) => ({
       vars: { id },
@@ -143,23 +150,28 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   USER_PHONE_UPDATE: {
+    target: (p) => p.id,
     invalidates: ["users"],
     request: ({ id, phone }) => ({ vars: { id }, body: { phone } }),
   },
   USER_EMAIL_UPDATE: {
+    target: (p) => p.id,
     invalidates: ["users"],
     request: ({ id, email }) => ({ vars: { id }, body: { email } }),
   },
   USER_STATUS: {
+    target: (p) => p.id,
     invalidates: ["users"],
     label: ({ status }) => (status === "active" ? t("users.enableAccount") : t("users.disableAccount")),
     request: ({ id, status }) => ({ vars: { id }, body: { status: accountStatusToWire(status) } }),
   },
   USER_DELETE: {
+    target: (p) => p.id,
     invalidates: ["users", "roles"],
     request: ({ id }) => ({ vars: { id } }),
   },
   USER_PASSWORD_RESET: {
+    target: (p) => p.id,
     invalidates: ["users"],
     prepare: (params) => ({ ...params, newPassword: params.newPassword || generateResetPassword() }),
     request: ({ id, newPassword }) => ({ vars: { id }, body: { new_password: newPassword } }),
@@ -168,31 +180,37 @@ export const WRITE_REGISTRY: WriteRegistry = {
       : null),
   },
   USER_FORCE_LOGOUT: {
+    target: (p) => p.id,
     invalidates: ["users"],
     request: ({ id }) => ({ vars: { id } }),
   },
   USER_UNLOCK: {
+    target: (p) => p.id,
     invalidates: ["users"],
     label: () => t("users.unlock"),
     request: ({ id }) => ({ vars: { id } }),
   },
   USER_EMAIL_RESEND: {
+    target: (p) => p.id,
     invalidates: ["users"],
     label: () => t("users.resendVerification"),
     request: ({ id }) => ({ vars: { id } }),
   },
   USER_EMAIL_VERIFY: {
+    target: (p) => p.id,
     invalidates: ["users"],
     label: () => t("users.markVerified"),
     request: ({ id, email }) => ({ vars: { id }, body: { email } }),
   },
   USER_ORGS_UPDATE: {
+    target: (p) => p.id,
     invalidates: ["users", "orgs"],
     request: ({ id, orgIds }) => ({ vars: { id }, body: { org_ids: orgIds } }),
   },
 
   // ── 角色、权限、互斥、组授权与委派 ────────────────────────────────────────
   ROLE_CREATE: {
+    target: (p) => p.name,
     invalidates: ["roles"],
     request: (input) => ({
       body: {
@@ -204,6 +222,7 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   ROLE_UPDATE: {
+    target: (p) => p.id,
     invalidates: ["roles"],
     request: (input) => ({
       vars: { id: input.id },
@@ -217,10 +236,12 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   ROLE_DELETE: {
+    target: (p) => p.id,
     invalidates: ["roles", "users"],
     request: ({ id }) => ({ vars: { id } }),
   },
   ROLE_PERMISSIONS_SET: {
+    target: (p) => p.id,
     invalidates: ["roles"],
     request: (input) => ({
       vars: { id: input.id },
@@ -228,6 +249,7 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   ROLE_BINDING_ADD: {
+    target: (p) => p.roleId,
     invalidates: ["roles", "users"],
     request: (input) => ({
       body: {
@@ -239,18 +261,22 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   ROLE_BINDING_REMOVE: {
+    target: (p) => p.bindingId,
     invalidates: ["roles", "users"],
     request: ({ bindingId }) => ({ vars: { id: bindingId } }),
   },
   ROLE_EXCLUSION_CREATE: {
+    target: null,
     invalidates: ["roles"],
     request: ({ roleAId, roleBId }) => ({ body: { role_a_id: roleAId, role_b_id: roleBId } }),
   },
   ROLE_EXCLUSION_DELETE: {
+    target: (p) => p.id,
     invalidates: ["roles"],
     request: ({ id }) => ({ vars: { id } }),
   },
   ROLE_DELEGATION_PUBLISH: {
+    target: (p) => p.delegateBindingId,
     invalidates: ["roles"],
     request: (input) => ({
       body: {
@@ -262,21 +288,26 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   ROLE_DELEGATION_REVOKE: {
+    target: (p) => p.id,
     invalidates: ["roles"],
     request: ({ id }) => ({ vars: { id } }),
   },
   GROUP_BINDING_ADD: {
+    target: (p) => p.roleId,
     invalidates: ["roles", "users"],
     request: ({ groupId, roleId }) => ({ body: { group_id: groupId, role_id: roleId } }),
   },
   GROUP_BINDING_REMOVE: {
+    target: (p) => p.id,
     invalidates: ["roles", "users"],
     request: ({ id }) => ({ vars: { id } }),
   },
   ROLE_DATA_SCOPE: {
+    target: (p) => p.roleId,
     invalidates: [],
   },
   PERMISSION_CREATE: {
+    target: null,
     invalidates: ["permissions", "roles"],
     request: ({ input }) => ({
       body: {
@@ -289,12 +320,14 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   PERMISSION_DELETE: {
+    target: (p) => p.id,
     invalidates: ["permissions", "roles"],
     request: ({ id }) => ({ vars: { id } }),
   },
 
   // ── 外部身份源与身份映射 ──────────────────────────────────────────────────
   IDP_CREATE: {
+    target: (p) => p.key,
     invalidates: ["providers"],
     request: (input) => ({
       body: {
@@ -308,6 +341,7 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   IDP_SAVE: {
+    target: (p) => p.key,
     invalidates: ["providers"],
     request: ({ key, patch }) => ({
       vars: { key },
@@ -319,14 +353,17 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   IDP_DELETE: {
+    target: (p) => p.key,
     invalidates: ["providers"],
     request: ({ key }) => ({ vars: { key } }),
   },
   IDP_TEST: {
+    target: (p) => p.key,
     invalidates: [],
     gapMessage: () => t("write.connectionTestUnavailable"),
   },
   IDENTITY_MAPPING_PREBIND: {
+    target: (p) => p.userId,
     invalidates: ["users"],
     request: (input) => ({
       body: {
@@ -341,6 +378,7 @@ export const WRITE_REGISTRY: WriteRegistry = {
 
   // ── SCIM 与 Webhook 集成 ─────────────────────────────────────────────────
   SCIM_TOKEN_CREATE: {
+    target: (p) => p.name,
     invalidates: ["scimTokens"],
     request: ({ name }) => ({ body: { name } }),
     onCredential: (value) => {
@@ -351,10 +389,12 @@ export const WRITE_REGISTRY: WriteRegistry = {
     },
   },
   SCIM_TOKEN_REVOKE: {
+    target: (p) => p.id,
     invalidates: ["scimTokens"],
     request: ({ id }) => ({ vars: { id } }),
   },
   WEBHOOK_CREATE: {
+    target: null,
     invalidates: ["webhooks"],
     request: (input) => ({
       body: {
@@ -366,6 +406,7 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   WEBHOOK_UPDATE: {
+    target: (p) => p.id,
     invalidates: ["webhooks"],
     request: ({ id, status, url, events, secret }) => ({
       vars: { id },
@@ -378,16 +419,19 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   WEBHOOK_DELETE: {
+    target: (p) => p.id,
     invalidates: ["webhooks"],
     request: ({ id }) => ({ vars: { id } }),
   },
   WEBHOOK_TEST: {
+    target: (p) => p.id,
     invalidates: ["webhooks"],
     request: ({ id }) => ({ vars: { id } }),
   },
 
   // ── 应用与品牌 ────────────────────────────────────────────────────────────
   APP_CREATE: {
+    target: (p) => p.name,
     invalidates: ["apps"],
     request: (input) => {
       const clientType = input.clientType ?? "public";
@@ -408,6 +452,7 @@ export const WRITE_REGISTRY: WriteRegistry = {
     onCredential: (value) => extractClientSecret(value),
   },
   APP_UPDATE: {
+    target: (p) => p.id,
     invalidates: ["apps"],
     request: (input) => ({
       vars: { id: input.id },
@@ -418,23 +463,28 @@ export const WRITE_REGISTRY: WriteRegistry = {
     }),
   },
   APP_DELETE: {
+    target: (p) => p.id,
     invalidates: ["apps"],
     request: ({ id }) => ({ vars: { id } }),
   },
   APP_SECRET_ROTATE: {
+    target: (p) => p.id,
     invalidates: ["apps"],
     request: ({ id }) => ({ vars: { id } }),
     onCredential: (value) => extractClientSecret(value),
   },
   APP_BRANDING_SAVE: {
+    target: (p) => p.id,
     invalidates: ["apps"],
     request: ({ id, overlay }) => ({ vars: { id }, body: overlay }),
   },
   APP_BRANDING_PUBLISH: {
+    target: (p) => p.id,
     invalidates: ["apps"],
     request: ({ id }) => ({ vars: { id } }),
   },
   BRANDING_SAVE: {
+    target: null,
     invalidates: ["branding"],
     request: ({ config }) => {
       // 管理端元数据不进入 wire：后端只接受 packages/ui 的品牌字段。
@@ -443,67 +493,30 @@ export const WRITE_REGISTRY: WriteRegistry = {
     },
   },
   BRANDING_PUBLISH: {
+    target: null,
     invalidates: ["branding"],
     request: () => ({}),
   },
 
   // ── 租户安全策略与 ABAC ───────────────────────────────────────────────────
   POLICY_SAVE: {
+    target: null,
     invalidates: ["policies"],
     request: ({ config }) => ({ body: config }),
   },
   ABAC_CREATE: {
+    target: null,
     invalidates: ["abac"],
     request: ({ input }) => ({ body: input }),
   },
   ABAC_SAVE: {
+    target: (p) => p.id,
     invalidates: ["abac"],
     request: ({ id, input }) => ({ vars: { id }, body: input }),
   },
   ABAC_DELETE: {
+    target: (p) => p.id,
     invalidates: ["abac"],
     request: ({ id }) => ({ vars: { id } }),
   },
 };
-
-export function invalidatedCollections(intent: WriteIntent): readonly LoadedCollection[] {
-  return WRITE_REGISTRY[intent].invalidates;
-}
-
-/** 从生成的 INTENTS 与 WRITE_REGISTRY 构造一份完整的声明式 WriteSpec。 */
-export function buildWriteSpec<K extends WriteIntent>(intent: K, rawParams: WriteParams[K]): WriteSpec {
-  const decl = INTENTS[intent];
-  const entry = WRITE_REGISTRY[intent] as {
-    prepare?: (params: WriteParams[K]) => WriteParams[K];
-    label?: (params: WriteParams[K]) => string;
-    gapMessage?: () => string;
-    onCredential?: (value: unknown, params: WriteParams[K]) => OneTimeCredential | null;
-  };
-  const params = entry.prepare ? entry.prepare(rawParams) : rawParams;
-  const label = entry.label ? entry.label(params) : decl.label;
-  return {
-    intent,
-    label,
-    params,
-    refresh: decl.refresh,
-    localOnly: decl.localOnly,
-    ...(entry.gapMessage ? { gapMessage: entry.gapMessage() } : {}),
-    ...(entry.onCredential ? { onCredential: (value: unknown) => entry.onCredential!(value, params) } : {}),
-  } as WriteSpec;
-}
-
-/** HTTP 写 adapter：严格按生成契约 ROUTES[routeID].method 与 WRITE_REGISTRY 发送请求。 */
-export function createHttpWritePort(transport: HttpTransport): HttpWritePort {
-  return {
-    async perform(spec: WriteSpec): Promise<unknown> {
-      const routeID = INTENTS[spec.intent].routeID;
-      if (!routeID) throw new Error(`intent ${spec.intent} has no write route`);
-      const entry = WRITE_REGISTRY[spec.intent] as LiveIntentEntry<LiveIntent>;
-      if (!entry?.request) throw new Error(`no write binding for intent ${spec.intent}`);
-      const req = entry.request(spec.params as never);
-      const init: RequestInit = { method: ROUTES[routeID].method };
-      if (req.body !== undefined) init.body = JSON.stringify(req.body);
-      return transport(path(routeID, req.vars ?? {}), init);
-    },
-  };
-}

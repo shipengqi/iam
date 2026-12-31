@@ -1,7 +1,6 @@
 // C5 内部 port 与共享类型。写意图清单来自生成的跨语言契约，不在此重复声明。
 //
 // 一个写意图 = 一份声明式注册表条目（write-registry.ts）+ 单一 HttpTransport seam：
-//   - HttpWritePort：按生成契约的方法与路径发送请求，服务端拥有领域规则
 //   - AdminWriteModule：统一门禁（登录态 / localOnly）、pending 注册、失效、通知与一次性密钥揭示
 
 import { INTENTS } from "./admin-contract.generated.ts";
@@ -33,7 +32,7 @@ export interface OneTimeCredential {
 /** 单一 HTTP 传输 seam：生产注入 api.ts 的 request，测试注入内存记录器。 */
 export type HttpTransport = <T = unknown>(endpoint: string, init?: RequestInit) => Promise<T>;
 
-/** 每个写意图的参数形状。是 WriteSpec 判别式窄化与 write(intent, params) 的唯一依据。 */
+/** 每个写意图的参数形状。是 write(intent, params) 的唯一依据。 */
 export interface WriteParams {
   ORG_CREATE: { name: string; code: string; parentId?: string };
   ORG_MOVE: { id: string; parentId: string | null };
@@ -105,26 +104,6 @@ export type LocalOnlyIntent = {
 
 export type LiveIntent = Exclude<WriteIntent, LocalOnlyIntent>;
 
-interface WriteSpecBase<K extends WriteIntent> {
-  intent: K;
-  label: string;
-  params: WriteParams[K];
-  /** 成功后是否让服务端数据重新加载；只对 live 生效。 */
-  refresh: "server" | "none";
-  /** true 表示后端没有该端点——操作将被拒绝。 */
-  localOnly: boolean;
-  /** 覆盖未实现功能的默认文案。 */
-  gapMessage?: string;
-  /** 仅 live 返回值可能含一次性明文；未实现功能绝不调用。 */
-  onCredential?: (value: unknown) => OneTimeCredential | null;
-}
-
-/** 声明式写意图：只有 intent / 参数 / refresh / localOnly，不含任何执行路径。 */
-export type WriteSpec = { [K in WriteIntent]: WriteSpecBase<K> }[WriteIntent];
-
-/** 由生成契约派生的意图子集；HTTP adapter 只实现 LiveIntent。 */
-export type LiveWriteSpec = Extract<WriteSpec, { intent: LiveIntent }>;
-
 export type WriteResult<T = unknown> =
   | { ok: true; code: string; message: string; value: T; credential: OneTimeCredential | null }
   | { ok: false; code: string; message: string; value: null; credential: null };
@@ -138,13 +117,9 @@ export interface WriteEffects {
   revealCredential(c: OneTimeCredential): void;
 }
 
-/** 唯一执行 port：调用 admin API。服务端是领域规则的唯一持有者。 */
-export interface HttpWritePort {
-  perform(spec: WriteSpec): Promise<unknown>;
-}
-
-/** 控制台写模块的外部 seam：页面调用 write(intent, params)；底层测试可直接调用 execute(spec)。 */
+/** 控制台写模块：写入及实例内待处理状态。 */
 export interface AdminWriteModule {
   write: <K extends WriteIntent>(intent: K, params: WriteParams[K]) => Promise<WriteResult>;
-  execute: (spec: WriteSpec) => Promise<WriteResult>;
+  subscribe: (listener: () => void) => () => void;
+  isPending: (intent?: WriteIntent, target?: string) => boolean;
 }

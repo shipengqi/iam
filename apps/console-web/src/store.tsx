@@ -13,7 +13,6 @@ import { api, isConnected, readConnection, request } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
 import type { Branding, ConsoleData, DataOrigins, PageKey, RoleBinding } from "./data.ts";
-import { createHttpWritePort } from "./write-registry.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { AdminWriteModule, Notice, OneTimeCredential } from "./write-ports.ts";
 import type { LoadedCollection, LoadErrors } from "./origins.ts";
@@ -52,6 +51,7 @@ export interface ConsoleContextValue {
   readBranding: (refresh?: boolean) => Promise<Branding>;
   /** 唯一写 seam：所有控制台写操作都按声明的 WriteIntent 经过此入口。 */
   write: AdminWriteModule["write"];
+  writeState: Pick<AdminWriteModule, "subscribe" | "isPending">;
   /** 角色投影使用的权威绑定，来自读取模块的已加载角色快照。 */
   roleBindings: RoleBinding[];
   notify: (text: string, tone?: Notice["tone"]) => void;
@@ -121,7 +121,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   // 否则分页读取的参考关系每次 render 都是新数组，会反复重读。
   const roleBindings = useMemo(() => data.roles.flatMap((role) => role.bindings), [data.roles]);
 
-  // 深模块装配：HttpWritePort 直接绑定唯一 request 传输 seam；登录状态由 api seam 回答。
+  // 写模块持有本控制台实例的待处理状态。
   const write = useMemo(
     () => createAdminWriteModule({
       isConnected,
@@ -130,7 +130,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         invalidate: (collections, value) => { void consoleRead.invalidate(collections, value); },
         revealCredential: setCredential,
       },
-      http: createHttpWritePort(request),
+      transport: request,
     }),
     [consoleRead],
   );
@@ -158,6 +158,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     readResource: consoleRead.resource,
     readBranding: consoleRead.readBranding,
     write: write.write,
+    writeState: write,
   }), [connect, disconnect, notify, consoleRead, write]);
   const value = useMemo<ConsoleDataValue>(() => ({
     data, loading, origins, page, setPage, scope, setScope,

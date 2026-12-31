@@ -1,37 +1,32 @@
-// 统一 loading 的注册表契约：写请求按意图/目标登记，读取按集合计数，早到的结束不误清后到的加载。
-
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { WriteSpec } from "./write-ports.ts";
-import { beginWrite, clearWritePending, endWrite, isWritePending } from "./write-pending.ts";
-function deleteOrg(id: string): WriteSpec {
-  return { intent: "ORG_DELETE", label: "删除组织", params: { id }, refresh: "server", localOnly: false };
-}
+import { createAdminWriteModule } from "./write-transaction.ts";
+import { createMemoryEffects } from "./memory-effects.ts";
+import type { HttpTransport } from "./write-ports.ts";
 
-test("写请求按意图、目标与全局三个维度登记，结束后全部释放", () => {
-  clearWritePending();
-  const spec = deleteOrg("org-1");
-  beginWrite(spec);
-  assert.equal(isWritePending("ORG_DELETE"), true);
-  assert.equal(isWritePending(undefined, "org-1"), true);
-  assert.equal(isWritePending("ORG_DELETE", "org-1"), true);
-  assert.equal(isWritePending(), true);
-  assert.equal(isWritePending("USER_DELETE"), false);
-
-  endWrite(spec);
-  assert.equal(isWritePending("ORG_DELETE"), false);
-  assert.equal(isWritePending(undefined, "org-1"), false);
-  assert.equal(isWritePending(), false);
-});
-
-test("同一目标的并发写请求用计数合并，最后一个结束才释放", () => {
-  clearWritePending();
-  const first = deleteOrg("org-2");
-  const second = deleteOrg("org-2");
-  beginWrite(first);
-  beginWrite(second);
-  endWrite(first);
-  assert.equal(isWritePending("ORG_DELETE", "org-2"), true);
-  endWrite(second);
-  assert.equal(isWritePending("ORG_DELETE", "org-2"), false);
+test("pending targets, overlapping requests, failures and instances are isolated", async () => {
+  const pending: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  const transport: HttpTransport = <T>() => new Promise<T>((resolve, reject) => pending.push({ resolve: () => resolve({} as T), reject }));
+  const make = () => createAdminWriteModule({ isConnected: () => true, effects: createMemoryEffects(), transport });
+  const first = make(), second = make();
+  let changes = 0;
+  const unsubscribe = first.subscribe(() => changes++);
+  const a = first.write("ROLE_BINDING_REMOVE", { roleId: "role", bindingId: "binding" });
+  const b = first.write("ROLE_BINDING_REMOVE", { roleId: "role", bindingId: "binding" });
+  const c = first.write("ROLE_DELEGATION_PUBLISH", { roleId: "role", delegateBindingId: "delegate" });
+  const d = first.write("ORG_MEMBERSHIP_STATUS", { orgId: "org", membershipId: "member", status: "suspended" });
+  assert.equal(first.isPending("ROLE_BINDING_REMOVE", "binding"), true);
+  assert.equal(first.isPending(undefined, "role"), false);
+  assert.equal(first.isPending("ROLE_DELEGATION_PUBLISH", "delegate"), true);
+  assert.equal(first.isPending(undefined, "member"), true);
+  assert.equal(first.isPending(), true);
+  assert.equal(second.isPending(), false);
+  pending[0].resolve(); await a;
+  assert.equal(first.isPending("ROLE_BINDING_REMOVE", "binding"), true);
+  pending[1].reject(new Error("failed")); await b;
+  assert.equal(first.isPending("ROLE_BINDING_REMOVE", "binding"), false);
+  pending[2].resolve(); pending[3].resolve(); await Promise.all([c, d]);
+  assert.equal(first.isPending(), false);
+  assert.equal(changes, 8);
+  unsubscribe();
 });

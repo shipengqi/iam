@@ -97,7 +97,7 @@ GET /api/v1/public/tenants/:tenant/branding?client_id=<optional>
 ## 6. 前端接线
 
 - `@iam/sdk-js` 与 pages-web 在 `getBranding()` 上透传 `client_id`；无配置时不附加该参数。
-- console-web 应用页通过既有 `write-actions` / `http-write-port` 调用三个管理端点；保存失败保留草稿且不显示成功。控制台只渲染 `resolved`，不自行合并字段。
+- console-web 应用页通过控制台写模块 调用三个管理端点；保存失败保留草稿且不显示成功。控制台只渲染 `resolved`，不自行合并字段。
 
 ## 7. 验收锚点
 

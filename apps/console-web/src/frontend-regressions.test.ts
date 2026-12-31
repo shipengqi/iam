@@ -11,7 +11,7 @@ import { RolesPage } from "./pages/roles-page.tsx";
 import { createModalStack } from "./modal-stack.ts";
 import { generateResetPassword } from "./write-registry.ts";
 import { I18nProvider, t as translate, useI18n } from "./i18n/index.ts";
-import { OneTimeCredentialModal } from "./components.tsx";
+import { OneTimeCredentialModal, PendingRegion } from "./components.tsx";
 import { detectLocale } from "@iam/ui/i18n";
 import { useBranding } from "./use-branding.ts";
 import { useAppBranding } from "./use-app-branding.ts";
@@ -268,4 +268,24 @@ test("C9: an ABAC create does not require a successful list baseline and invalid
   });
   assert.equal(page.error, null);
   assert.equal(page.total, 1);
+});
+
+test("write pending regions follow their provider and binding target", async (ctx) => {
+  browser(ctx);
+  tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 3600_000 });
+  const response = deferred<Response>();
+  g.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("/role-bindings/binding") && init?.method === "DELETE") return response.promise;
+    return new Response(JSON.stringify({ success: true, data: {} }), { headers: { "Content-Type": "application/json" } });
+  };
+  let actions!: ReturnType<typeof useConsoleActions>;
+  function Probe() { actions = useConsoleActions(); return h(PendingRegion, { target: "binding" }, "row"); }
+  const view = await mount(h(Probe), ctx);
+  const other = await mount(h(PendingRegion, { target: "binding" }, "other"), ctx);
+  let write!: Promise<unknown>;
+  await act(async () => { write = actions.write("ROLE_BINDING_REMOVE", { roleId: "role", bindingId: "binding" }); });
+  assert.equal(view.root.findByType("span").props["aria-busy"], true);
+  assert.equal(other.root.findByType("span").props["aria-busy"], undefined);
+  await act(async () => { response.resolve(new Response(JSON.stringify({ success: true, data: {} }), { headers: { "Content-Type": "application/json" } })); await write; });
+  assert.equal(view.root.findByType("span").props["aria-busy"], undefined);
 });

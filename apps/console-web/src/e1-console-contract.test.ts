@@ -3,8 +3,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createHttpWritePort, type HttpTransport } from "./write-registry.ts";
-import type { WriteSpec } from "./write-ports.ts";
+import { createAdminWriteModule } from "./write-transaction.ts";
+import { createMemoryEffects } from "./memory-effects.ts";
+import type { HttpTransport } from "./write-ports.ts";
 
 interface HttpCall {
   method: string;
@@ -20,18 +21,18 @@ function fakeTransport(calls: HttpCall[]): HttpTransport {
   };
 }
 
-function ws(intent: WriteSpec["intent"], params: unknown): WriteSpec {
-  return { intent, label: intent, params, refresh: "server", localOnly: false } as unknown as WriteSpec;
+function testModule(transport: HttpTransport) {
+  return createAdminWriteModule({ isConnected: () => true, effects: createMemoryEffects(), transport });
 }
 
 /** 跑一次 APP_CREATE，取回 adapter 发往 admin API 的 wire 创建负载。 */
 async function appCreatePayload(input: Record<string, unknown>): Promise<Record<string, unknown>> {
   const calls: HttpCall[] = [];
-  const port = createHttpWritePort(fakeTransport(calls));
-  await port.perform(ws("APP_CREATE", {
+  const port = testModule(fakeTransport(calls));
+  await port.write("APP_CREATE", {
     name: "rp", protocol: "OIDC", clientId: "rp-1", callback: "https://rp.example.com/cb", status: "active",
     ...input,
-  }));
+  });
   assert.equal(calls[0].method, "POST");
   assert.equal(calls[0].endpoint, "/api/v1/apps");
   return calls[0].body as Record<string, unknown>;
@@ -39,9 +40,9 @@ async function appCreatePayload(input: Record<string, unknown>): Promise<Record<
 
 test("TestE1StatusVocabularyAdapter: 界面 disabled 映射为后端 suspended", async () => {
   const calls: HttpCall[] = [];
-  const port = createHttpWritePort(fakeTransport(calls));
-  await port.perform(ws("USER_STATUS", { id: "u1", status: "active" }));
-  await port.perform(ws("USER_STATUS", { id: "u1", status: "disabled" }));
+  const port = testModule(fakeTransport(calls));
+  await port.write("USER_STATUS", { id: "u1", status: "active" });
+  await port.write("USER_STATUS", { id: "u1", status: "disabled" });
   assert.deepEqual(calls, [
     { method: "PATCH", endpoint: "/api/v1/users/u1/status", body: { status: "active" } },
     { method: "PATCH", endpoint: "/api/v1/users/u1/status", body: { status: "suspended" } },
@@ -50,12 +51,12 @@ test("TestE1StatusVocabularyAdapter: 界面 disabled 映射为后端 suspended",
 
 test("TestE1AppActionsUseHttpPort: 应用写意图调用真实 CRUD", async () => {
   const calls: HttpCall[] = [];
-  const port = createHttpWritePort(fakeTransport(calls));
-  await port.perform(ws("APP_CREATE", {
+  const port = testModule(fakeTransport(calls));
+  await port.write("APP_CREATE", {
     name: "new rp", protocol: "OIDC", clientId: "rp-e1", callback: "http://localhost:9000/cb", status: "active",
-  }));
-  await port.perform(ws("APP_UPDATE", { id: "app1", status: "disabled" }));
-  await port.perform(ws("APP_DELETE", { id: "app1" }));
+  });
+  await port.write("APP_UPDATE", { id: "app1", status: "disabled" });
+  await port.write("APP_DELETE", { id: "app1" });
   assert.deepEqual(calls, [
     {
       method: "POST",
