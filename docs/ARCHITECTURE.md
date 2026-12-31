@@ -110,6 +110,7 @@ internal/
 ├── oidc/          # OIDC 核心：授权码 / PKCE / Refresh / JWKS / TokenClaims
 ├── federation/    # 外部 IdP 联邦（含社交登录 Provider）
 ├── usecase/       # login, register, sso, token, mfa, logout
+├── authcompletion/# 统一认证完成、待完成挑战生命周期、登录审计与凭据交付
 ├── policysnapshot/# 策略快照 + MQ 失效 + 版本对账（集中鉴权）
 ├── selfservice/   # 会话认证器生命周期：TOTP/Passkey、用户限流、因子策略、事务审计与轮换
 ├── authz/         # 传输无关的令牌授权与内省：受众、DPoP、租户、scope、Platform Grant、RBAC
@@ -228,6 +229,8 @@ SSO 复用和有保证要求的资源访问对照当前策略，旧密码保证�
 详见 [ADR-0009](adr/0009-mfa-authenticator-and-recovery-lifecycle.md)。恢复码、TOTP 防重用与验证故障语义已落地，见 [C2 契约](contracts/C2-AUTH-CONTRACT.md) 与 §16.3.1。
 
 会话认证器生命周期由 `selfservice.Module` 持有：TOTP 注册、确认与 step-up，以及 Passkey 注册的因子策略检查均在模块内执行。高敏自助操作共用 `ScopeMFAStepUp` 的 `tenantID:userID` 预算，限流器缺失、未知 scope 或状态不可确认均拒绝；明确禁用的已知策略可放行。TOTP pending 写入与确认分别记录 `account.mfa_enrolled` / `account.mfa_confirmed`，认证器变更和审计通过同一 `uow` 提交，确认提交后按新代际轮换会话。`domain/recentauth` 提供共享近期认证判断，使用 C2 的 15 分钟认证器窗口和 C4 的 5 分钟联邦绑定窗口；调用方另行复核权威账号与凭据代际。受限首登/恢复仍由认证完成事务交付，不套用会话窗口。
+
+`authcompletion.Module` 在构造期绑定登录审计器和 `sessionissue.Issuer`，统一持有密码、联邦与 Passkey 的登录交付，以及 TOTP/恢复码/Passkey 待完成事务的生命周期。终结动作按“租户准入 → 预读目的与归属 → 原子消费并复核归属 → 原证据代际检查 → 因子验证 → 当前策略判定 → 固化已验证事实 → 登录审计 → 交付 → 清除事务”执行。错误重签保留原认证事实、授权绑定与尝试预算，并复制错误信封；审计或交付失败后的同次重试跳过因子验证，同时复核记录中的代际，已确认绑定也不能借后来的账号代际复活。非终结绑定只预读事务，不消费。
 
 ### 5.1.6 外部身份绑定（按用户授权已选定）
 
@@ -497,8 +500,8 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | SSO、静默认证、单点登出与 Back-Channel | 已验收 | [C2](contracts/C2-AUTH-CONTRACT.md)、[E2](contracts/E2-LOGOUT-BACKCHANNEL-CONTRACT.md) |
 | 持久凭据代际与撤销范围（account/session/family/token） | 已验收 | [C3](contracts/C3-REVOCATION-REFRESH-CONTRACT.md) |
 | 会话列表凭据代际过滤 | 已实现，真实数据库基准待 | §5.1.1（单次 `ListByUser` 只读取一次权威账号状态后比较各会话代际，停用/存储故障/跨租户 fail-closed；查询计数回归与 `R21_PERF_TEST` 真库基准入口） |
-| MFA（TOTP/Passkey/恢复码）与受限恢复 | 已实现，外部验收待 | [C2](contracts/C2-AUTH-CONTRACT.md)、§5.1.5；会话生命周期统一限流、因子策略、事务审计及近期认证窗口已通过本地回归；PG/MySQL 审计回滚与真实 Redis 见 [TODO P1-B](TODO.md) |
-| 外部身份绑定（OIDC/SAML/CAS/LDAP/社交），JIT 默认关闭 | 已实现，真实外部 IdP 待验收 | [C4](contracts/C4-FEDERATED-BINDING-CONTRACT.md) |
+| MFA（TOTP/Passkey/恢复码）与受限恢复 | 已实现，外部验收待 | [C2](contracts/C2-AUTH-CONTRACT.md)、§5.1.5；统一认证完成模块的挑战归属保护、重签、验证结果恢复与登录交付，以及会话生命周期的限流、因子策略、事务审计和近期认证窗口已通过本地回归；PG/MySQL 审计回滚与真实 Redis 见 [TODO P1-B](TODO.md) |
+| 外部身份绑定（OIDC/SAML/CAS/LDAP/社交），JIT 默认关闭 | 部分实现 | [C4](contracts/C4-FEDERATED-BINDING-CONTRACT.md)；新条款受限确认见 [TODO P1-A](TODO.md)，真实外部 IdP 见 P1-B |
 | SAML IdP 发起单点登出（SLO）与重放保护 | 已实现，真实外部 IdP 待验收 | [C4 §8](contracts/C4-FEDERATED-BINDING-CONTRACT.md)、[E2](contracts/E2-LOGOUT-BACKCHANNEL-CONTRACT.md)；模拟 IdP 验签、多设备/SessionIndex、跨租户、重放、撤销故障回归 |
 | 联邦登录分域回跳与一次性继续授权 | 已实现，真实分域浏览器待验收 | [C4 §9](contracts/C4-FEDERATED-BINDING-CONTRACT.md)、§4.2；可信回跳/开放重定向、回调标记与 pages-web 继续授权回归 |
 | RBAC（组织维度、deny 优先、SoD、组→角色、受控委派） | 已验收 | [ADR-0003](adr/0003-controlled-role-delegation.md)、[ADR-0012](adr/0012-group-role-bindings.md)、[D2](contracts/D2-DELEGATION-PROVISIONING-CONTRACT.md) |

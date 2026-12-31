@@ -9,12 +9,12 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
+	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/notify"
@@ -43,8 +43,9 @@ type Result struct {
 type Module struct {
 	authority  Authority
 	challenges mfachallenge.Store
-	mu         sync.RWMutex
 	auditor    *notify.Auditor
+	issuer     *sessionissue.Issuer
+	issuerURL  string
 }
 
 func New(authority Authority, challenges mfachallenge.Store) *Module {
@@ -54,20 +55,25 @@ func New(authority Authority, challenges mfachallenge.Store) *Module {
 	return &Module{authority: authority, challenges: challenges}
 }
 
-// WithAuditor attaches the durable login auditor shared across every
-// authentication entry point (password, MFA, WebAuthn, federation).
-func (m *Module) WithAuditor(auditor *notify.Auditor) *Module {
-	m.mu.Lock()
-	m.auditor = auditor
-	m.mu.Unlock()
-	return m
+// ForLogin constructs an immutable login completion module at startup. Evidence
+// checks and self-service reuse share the same authority and challenge store.
+func (m *Module) ForLogin(issuer *sessionissue.Issuer, issuerURL string, auditor *notify.Auditor) *Module {
+	if issuer == nil {
+		panic("authcompletion: login issuer is required")
+	}
+	next := *m
+	next.issuer, next.issuerURL = issuer, issuerURL
+	if auditor != nil {
+		next.auditor = auditor
+	}
+	return &next
 }
 
-func (m *Module) currentAuditor() *notify.Auditor {
-	m.mu.RLock()
-	a := m.auditor
-	m.mu.RUnlock()
-	return a
+// WithAuditor returns a new module; callers configure it only during startup.
+func (m *Module) WithAuditor(auditor *notify.Auditor) *Module {
+	next := *m
+	next.auditor = auditor
+	return &next
 }
 
 func invalidEvidence() error {
@@ -110,7 +116,7 @@ func (m *Module) CheckFactorAllowed(ctx context.Context, tenantID, userID, facto
 // delivery (F1 §1). Persistence failure fails closed (503) so credentials are
 // never issued without a durable audit record.
 func (m *Module) AuditLogin(ctx context.Context, subject authn.Context) error {
-	auditor := m.currentAuditor()
+	auditor := m.auditor
 	if auditor == nil {
 		return nil
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
@@ -57,34 +58,35 @@ type LogoutNotifier interface {
 
 // OIDCRouter 注册 OIDC Provider 端点。
 type OIDCRouter struct {
-	surface        *httpsurface.Surface
-	flow           *oidc.Flow
-	keys           *oidc.KeyManager
-	clients        ClientReader
-	clientAuth     *oidc.ClientAuthenticator
-	auth           *usecase.AuthUsecase
-	issuer         string
-	sessions       sso.Store // 会话存储：SSO 会话与静默认证的唯一来源
-	admission      tenantadmission.TenantAdmission
-	revocation     platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
-	subject        *SubjectResolver               // 认证域统一主体解析
-	sessionIss     *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
-	sessionClients sso.ClientIndex                // 记录会话实际使用过哪些 RP
-	logoutNotifier LogoutNotifier                 // E2 Back-Channel 通知
-	logoutModule   *logout                        // 登出顺序与范围的唯一实现
-	sessionMgmt    *sessionmgmt.Service           // 会话/设备管理深模块
-	limiter        *ratelimit.Limiter
-	authorization  *authz.Module
-	consents       *consent.Service
-	consentBase    string
-	terms          *terms.Service
-	gdpr           *gdpr.Service
-	auditor        *notify.Auditor // F1：登录事实写入持久 outbox
-	identity       *identity.Resolver
-	recovery       RecoveryService
-	dpopVerify     DPoPVerifier
-	pushed         parstore.Store   // RFC 9126 PAR：request_uri 的唯一来源
-	permissions    PermissionReader // scope 交集签发的权限码来源
+	loginCompletion *authcompletion.Module
+	surface         *httpsurface.Surface
+	flow            *oidc.Flow
+	keys            *oidc.KeyManager
+	clients         ClientReader
+	clientAuth      *oidc.ClientAuthenticator
+	auth            *usecase.AuthUsecase
+	issuer          string
+	sessions        sso.Store // 会话存储：SSO 会话与静默认证的唯一来源
+	admission       tenantadmission.TenantAdmission
+	revocation      platformcred.SubjectRevocation // C3 作废深模块：登出/revoke 端点唯一入口
+	subject         *SubjectResolver               // 认证域统一主体解析
+	sessionIss      *sessionissue.Issuer           // 会话签发唯一入口（准入 + SSO 开关 + Cookie）
+	sessionClients  sso.ClientIndex                // 记录会话实际使用过哪些 RP
+	logoutNotifier  LogoutNotifier                 // E2 Back-Channel 通知
+	logoutModule    *logout                        // 登出顺序与范围的唯一实现
+	sessionMgmt     *sessionmgmt.Service           // 会话/设备管理深模块
+	limiter         *ratelimit.Limiter
+	authorization   *authz.Module
+	consents        *consent.Service
+	consentBase     string
+	terms           *terms.Service
+	gdpr            *gdpr.Service
+	auditor         *notify.Auditor // F1：登录事实写入持久 outbox
+	identity        *identity.Resolver
+	recovery        RecoveryService
+	dpopVerify      DPoPVerifier
+	pushed          parstore.Store   // RFC 9126 PAR：request_uri 的唯一来源
+	permissions     PermissionReader // scope 交集签发的权限码来源
 }
 
 // OIDCRouterDeps is the complete interface of the OIDC module. Every seam the
@@ -141,8 +143,9 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		termsService = terms.New(terms.NewMemoryStore())
 	}
 	r := &OIDCRouter{
-		surface: deps.Surface,
-		flow:    deps.Flow, keys: deps.Keys, clients: deps.Clients,
+		loginCompletion: deps.Auth.Completion().ForLogin(deps.SessionIss, deps.Issuer, deps.Auditor),
+		surface:         deps.Surface,
+		flow:            deps.Flow, keys: deps.Keys, clients: deps.Clients,
 		clientAuth: oidc.NewClientAuthenticator(deps.Clients),
 		auth:       deps.Auth, issuer: deps.Issuer,
 		admission: tenantadmission.MustAdmission(deps.Admission),
@@ -341,8 +344,8 @@ func (r *OIDCRouter) ssoLogin(c *gin.Context) {
 	}
 	ctx := domain.WithTenant(req.Context(), ticket.TenantID())
 	flow := passwordLogin{
-		auth: r.auth, auditor: r.auditor, iss: r.sessionIss, recovery: r.recovery,
-		issuer: r.issuer, secure: r.surface.CookieSecure(req),
+		auth: r.auth, auditor: r.auditor, completion: r.loginCompletion, recovery: r.recovery,
+		secure: r.surface.CookieSecure(req),
 	}
 	// 验证码字段与 /api/v1/auth/login 完全对齐：风控阈值命中后 usecase 在密码
 	// 比对之前强制校验，SSO 入口若丢弃这些字段会形成永久登录死锁。

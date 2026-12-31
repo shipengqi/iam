@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
@@ -14,6 +15,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/response"
+	"time"
 )
 
 // MFAVerifier 封装登录期 MFA 校验与绑定：按租户与用户校验 TOTP/恢复码、注册并确认。
@@ -113,62 +115,41 @@ func (r *Router) verifyMfaStepUp(w http.ResponseWriter, req *http.Request, code 
 	writeReissuedSession(w, reissued, map[string]any{"verified": true})
 }
 
-// verifyMfaTransaction 是登录阶段待完成事务路径。
-// 顺序：准入 → 原子消费 → 租户归属比对 → 按目的验证 → 当前策略判定 → 交付。
-func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, code, mfaToken string) {
-	// 纯本地校验先做：畸形请求应以 400 拒绝，而不是先打一次租户准入。
+// verifyMfaTransaction adapts TOTP/recovery verification to common completion.
+func (r *Router) verifyMfaTransaction(w http.ResponseWriter, req *http.Request, code, token string) {
 	if code == "" {
 		response.Fail(w, response.NewAPIError(response.CodeValidation, "code is required", nil))
 		return
 	}
-	ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
-	if err != nil {
-		response.Fail(w, err) // 400/403/503 原样上抛，fail-closed。
-		return
-	}
-	tenantID := ticket.TenantID()
-	challenge, err := r.challenges.Consume(req.Context(), mfaToken)
-	if err != nil {
-		r.failChallengeConsume(w, err)
-		return
-	}
-	// 挑战绑定的是服务端写入的租户；header 伪造不得越权定位他人用户。
-	if challenge.TenantID != tenantID {
-		response.Fail(w, invalidMFAChallenge())
-		return
-	}
-	ctx := withRequestDevice(domain.WithTenant(req.Context(), tenantID), req)
-	secure := r.surface.CookieSecure(req)
-	complete := r.completionModule
-	// 因子使用之前先确认原认证代际仍有效：旧事务不能借新的账号状态复活。
-	if err := complete.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
-		r.failComplete(w, err)
-		return
-	}
+	r.completeTOTP(w, req, code, token, "")
+}
 
-	// 受限绑定事务由 ConfirmEnrollment 独占（含已确认但待交付的重试）；其余事务先取得证据再交付。
-	if challenge.PurposeOrDefault() == mfachallenge.PurposeEnroll {
-		delivery, err := complete.ConfirmEnrollment(ctx, ticket, challenge, mfaToken, code, secure)
-		if r.failComplete(w, err) {
-			return
-		}
-		writeLoginDelivery(w, delivery, map[string]any{"verified": true})
-		return
+func (r *Router) completeTOTP(w http.ResponseWriter, req *http.Request, code, token, purpose string) {
+	ctx := withRequestDevice(req.Context(), req)
+	delivery, err := r.completionModule.CompletePending(ctx, r.surface.TenantID(req), token, purpose, r.surface.CookieSecure(req),
+		func(ctx context.Context, ch mfachallenge.Challenge) (authcompletion.FactorResult, error) {
+			if ch.PurposeOrDefault() == mfachallenge.PurposeEnroll {
+				if err := r.completionModule.CheckFactorAllowed(ctx, ch.TenantID, ch.UserID, domain.OrgMFAFactorTOTP); err != nil {
+					return authcompletion.FactorResult{}, authcompletion.Terminal(err)
+				}
+				if err := r.mfa.Confirm(ctx, ch.TenantID, ch.UserID, code); err != nil {
+					return authcompletion.FactorResult{}, mfaError(err)
+				}
+				subject := ch.AuthContext().Without(authn.MethodRecoveryCode).Verified(authn.MethodTOTP, time.Now().UTC(), false)
+				return authcompletion.FactorResult{Context: subject, Enrollment: true}, nil
+			}
+			method, err := r.mfa.VerifyFactor(ctx, ch.TenantID, ch.UserID, code)
+			if errors.Is(err, mfa.ErrNotEnrolled) {
+				return authcompletion.FactorResult{Unavailable: true}, nil
+			}
+			if err != nil {
+				return authcompletion.FactorResult{}, mfaError(err)
+			}
+			return authcompletion.FactorResult{Context: ch.AuthContext().Verified(method, time.Now().UTC(), false)}, nil
+		})
+	if errors.Is(err, authcompletion.ErrChallengeTenantMismatch) {
+		err = invalidMFAChallenge()
 	}
-	subject, decision, err := complete.Evidence(ctx, challenge, code)
-	if errors.Is(err, mfa.ErrInvalidCode) {
-		r.failComplete(w, complete.Retry(ctx, challenge, err))
-		return
-	}
-	if err != nil {
-		r.failComplete(w, err)
-		return
-	}
-	if decision.State == authn.StateNeedsEnrollment {
-		r.failComplete(w, complete.RequireEnrollment(ctx, subject, challenge.Binding))
-		return
-	}
-	delivery, err := complete.Complete(ctx, ticket, challenge, mfaToken, subject, secure)
 	if r.failComplete(w, err) {
 		return
 	}
@@ -182,26 +163,6 @@ func writeReissuedSession(w http.ResponseWriter, reissued selfservice.ReissuedSe
 		data[k] = v
 	}
 	response.OK(w, data)
-}
-
-// failChallengeConsume 把消费失败映射为精确错误：
-// ErrInvalidChallenge → 401 统一文案；*APIError 原样透传；未知错误 fail-closed 503。
-//
-// 用 errors.As 而非类型断言：被 %w 包装过的 *APIError 必须保留它自己的状态码，
-// 否则一次「限流/冲突」的精确语义会在传输层退化成通用的 503。
-func (r *Router) failChallengeConsume(w http.ResponseWriter, err error) {
-	if errors.Is(err, mfachallenge.ErrInvalidChallenge) {
-		response.Fail(w, invalidMFAChallenge())
-		return
-	}
-	var api *response.APIError
-	if errors.As(err, &api) {
-		response.Fail(w, api)
-		return
-	}
-	response.Fail(w, response.NewAPIError(response.CodeStateUnavailable,
-		"MFA challenge store temporarily unavailable",
-		map[string]any{"reason": "backend_unavailable"}))
 }
 
 // enrollMfa 为当前主体绑定 TOTP，返回密钥与恢复码供前端展示。
@@ -246,21 +207,11 @@ func (r *Router) enrollMfa(c *gin.Context) {
 // 因此旧事务不能借新的账号状态继续绑定，header 伪造也不能越权定位他人用户。
 func (r *Router) enrollmentSubject(req *http.Request, mfaToken string) (string, string, *sso.Session, error) {
 	if mfaToken != "" {
-		ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
+		challenge, err := r.completionModule.InspectPending(req.Context(), r.surface.TenantID(req), mfaToken, mfachallenge.PurposeEnroll)
+		if errors.Is(err, authcompletion.ErrChallengeTenantMismatch) {
+			err = invalidMFAChallenge()
+		}
 		if err != nil {
-			return "", "", nil, err // 400/403/503 原样上抛，fail-closed。
-		}
-		challenge, err := r.restrictedChallenge(req.Context(), mfaToken)
-		if err != nil {
-			return "", "", nil, err
-		}
-		// 挑战绑定的是服务端写入的租户；header 伪造不得越权定位他人用户。
-		if challenge.TenantID != ticket.TenantID() {
-			return "", "", nil, invalidMFAChallenge()
-		}
-		// 绑定会改写账号状态：因子绑定之前先确认原认证代际仍有效。
-		ctx := domain.WithTenant(req.Context(), ticket.TenantID())
-		if err := r.completionModule.ValidateOriginal(ctx, challenge.AuthContext()); err != nil {
 			return "", "", nil, err
 		}
 		return challenge.TenantID, challenge.UserID, nil, nil
@@ -273,16 +224,6 @@ func (r *Router) enrollmentSubject(req *http.Request, mfaToken string) (string, 
 		return "", "", nil, response.NewAPIError(response.CodeUnauthorized, "SSO session required", nil)
 	}
 	return subject.TenantID, subject.UserID, subject.Session, nil
-}
-
-// restrictedChallenge 读取受限事务（不消费）：绑定是非终结动作，
-// 只有确认首码才终结事务。非受限事务不能用于绑定。
-func (r *Router) restrictedChallenge(ctx context.Context, token string) (mfachallenge.Challenge, error) {
-	challenge, err := r.challenges.Inspect(ctx, token)
-	if err != nil {
-		return mfachallenge.Challenge{}, err
-	}
-	return challenge, r.completionModule.AllowEnrollment(challenge)
 }
 
 // confirmMfa 确认待确认认证器（首码校验）。
@@ -307,26 +248,7 @@ func (r *Router) confirmMfa(c *gin.Context) {
 	}
 
 	if in.MFAToken != "" {
-		ticket, err := r.sessionIss.Admit(req.Context(), r.surface.TenantID(req))
-		if err != nil {
-			response.Fail(w, err)
-			return
-		}
-		challenge, err := r.challenges.Consume(req.Context(), in.MFAToken)
-		if err != nil {
-			r.failChallengeConsume(w, err)
-			return
-		}
-		if challenge.TenantID != ticket.TenantID() {
-			response.Fail(w, invalidMFAChallenge())
-			return
-		}
-		ctx := withRequestDevice(domain.WithTenant(req.Context(), ticket.TenantID()), req)
-		delivery, err := r.completionModule.ConfirmEnrollment(ctx, ticket, challenge, in.MFAToken, code, r.surface.CookieSecure(req))
-		if r.failComplete(w, err) {
-			return
-		}
-		writeLoginDelivery(w, delivery, map[string]any{"verified": true})
+		r.completeTOTP(w, req, code, strings.TrimSpace(in.MFAToken), mfachallenge.PurposeEnroll)
 		return
 	}
 

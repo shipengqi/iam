@@ -106,7 +106,7 @@ func NewService(providers ProviderStore, states StateStore, resolver UserResolve
 	}
 	service := &Service{
 		providers: providers, states: states, resolver: resolver,
-		sessionIss: sessionIss, completion: completion,
+		sessionIss: sessionIss, completion: completion.ForLogin(sessionIss, issuer, nil),
 		issuer: strings.TrimSuffix(issuer, "/"), adapters: adapters,
 	}
 	if sourceAware, ok := resolver.(SourceResolver); ok {
@@ -266,7 +266,7 @@ func (s *Service) Begin(ctx context.Context, tenantID, key, returnTo string) (Be
 // 准入在触碰 state 之前完成：resolve 是五个入口共同的唯一顺序实现。
 // secure 是调用方（HTTP 层）按请求给出的 Cookie 安全判定；Service 不持有部署级策略。
 func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req *http.Request, secure bool) (*domain.User, sessionissue.Issued, string, error) {
-	ticket, resolved, err := s.resolve(ctx, tenantID, key)
+	_, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
@@ -274,13 +274,13 @@ func (s *Service) Callback(ctx context.Context, tenantID, key, state string, req
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	return s.completeLogin(ctx, ticket, resolved, tenantID, key, stateData, identity, secure)
+	return s.completeLogin(ctx, resolved, tenantID, key, stateData, identity, secure)
 }
 
 // SAMLCallback 处理单一 ACS 端点的 SAML 回调，按 RelayState 信封的 Purpose 分派
 // 登录（签发 SSO Cookie）或自助绑定（只写绑定、不签发会话）。
 func (s *Service) SAMLCallback(ctx context.Context, tenantID, key, state string, req *http.Request, secure bool) (*domain.User, *sessionissue.Issued, string, Purpose, error) {
-	ticket, resolved, err := s.resolve(ctx, tenantID, key)
+	_, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return nil, nil, "", "", err
 	}
@@ -292,39 +292,32 @@ func (s *Service) SAMLCallback(ctx context.Context, tenantID, key, state string,
 		user, returnURL, err := s.completeLink(ctx, resolved, tenantID, key, stateData, identity)
 		return user, nil, returnURL, PurposeLink, err
 	}
-	user, issued, returnURL, err := s.completeLogin(ctx, ticket, resolved, tenantID, key, stateData, identity, secure)
+	user, issued, returnURL, err := s.completeLogin(ctx, resolved, tenantID, key, stateData, identity, secure)
 	if err != nil {
 		return nil, nil, "", PurposeLogin, err
 	}
 	return user, &issued, returnURL, PurposeLogin, nil
 }
 
-func (s *Service) completeLogin(ctx context.Context, ticket sessionissue.Ticket, resolved *ResolvedProvider,
+func (s *Service) completeLogin(ctx context.Context, resolved *ResolvedProvider,
 	tenantID, key string, stateData StateData, identity *domain.FederatedIdentity, secure bool) (*domain.User, sessionissue.Issued, string, error) {
 	user, err := s.resolveUser(ctx, tenantID, key, resolved.provider.Type, identity, resolved.cfg, stateData)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", err
 	}
-	completed, err := s.completion.Finish(domain.WithTenant(ctx, tenantID), federatedContext(tenantID, user), nil)
+	issueCtx := domain.WithTenant(withFederationBinding(ctx, key, resolved.provider.Type, resolved.cfg, identity), tenantID)
+	completed, delivery, err := s.completion.CompleteFresh(issueCtx, federatedContext(tenantID, user), nil, secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, "", withContinuation(err, stateData.ReturnURL)
 	}
-	user = completed.User
-	if err := s.completion.AuditLogin(domain.WithTenant(ctx, tenantID), completed.Context); err != nil {
-		return nil, sessionissue.Issued{}, "", err
-	}
-	issueCtx := withFederationBinding(ctx, key, resolved.provider.Type, resolved.cfg, identity)
-	issued, err := s.sessionIss.Issue(issueCtx, ticket, completed.Context, secure)
-	if err != nil {
-		return nil, sessionissue.Issued{}, "", err
-	}
+	user, issued := completed.User, *delivery.Done.Session
 	return user, issued, stateData.ReturnURL, nil
 }
 
 // PasswordLogin 用于 LDAP 这类直接提交凭据的 IdP。
 // secure 与 Callback 一样由调用方按请求传入。
 func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *http.Request, secure bool) (*domain.User, sessionissue.Issued, error) {
-	ticket, resolved, err := s.resolve(ctx, tenantID, key)
+	_, resolved, err := s.resolve(ctx, tenantID, key)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
@@ -336,19 +329,12 @@ func (s *Service) PasswordLogin(ctx context.Context, tenantID, key string, req *
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	completed, err := s.completion.Finish(domain.WithTenant(ctx, tenantID), federatedContext(tenantID, user), nil)
+	issueCtx := domain.WithTenant(withFederationBinding(ctx, key, resolved.provider.Type, resolved.cfg, identity), tenantID)
+	completed, delivery, err := s.completion.CompleteFresh(issueCtx, federatedContext(tenantID, user), nil, secure)
 	if err != nil {
 		return nil, sessionissue.Issued{}, err
 	}
-	user = completed.User
-	if err := s.completion.AuditLogin(domain.WithTenant(ctx, tenantID), completed.Context); err != nil {
-		return nil, sessionissue.Issued{}, err
-	}
-	issueCtx := withFederationBinding(ctx, key, resolved.provider.Type, resolved.cfg, identity)
-	issued, err := s.sessionIss.Issue(issueCtx, ticket, completed.Context, secure)
-	if err != nil {
-		return nil, sessionissue.Issued{}, err
-	}
+	user, issued := completed.User, *delivery.Done.Session
 	return user, issued, nil
 }
 

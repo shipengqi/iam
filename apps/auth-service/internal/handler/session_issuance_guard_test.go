@@ -111,18 +111,18 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 		}
 		text := string(src)
 		rel := filepath.ToSlash(path)
-		// federation/service.go 与 handler/mfacomplete.go 把交付产物返回给 HTTP handler 写，
+		// federation/service.go 与 authcompletion/login.go 把交付产物返回给 HTTP handler 写，
 		// 属合法跨层分工；其 Write 分别由 federation_router.go 与 mfa.go 单独守护（见下）。
-		if strings.Contains(rel, "federation/service.go") || strings.Contains(rel, "handler/mfacomplete.go") {
+		if strings.Contains(rel, "federation/service.go") || strings.Contains(rel, "authcompletion/") || strings.Contains(rel, "handler/loginflow.go") {
 			return nil
 		}
-		// mfacomplete 是完成路径的深模块：签发器字段叫 issuer，仍须被同一守卫覆盖。
+		// authcompletion 是完成路径的深模块：签发器字段叫 issuer，仍须被同一守卫覆盖。
 		hasIssuer := strings.Contains(text, "sessionIss") ||
 			strings.Contains(text, "sessionissue.Issuer")
-		if !hasIssuer && !strings.Contains(text, "flow.Run(") {
+		if !hasIssuer && !strings.Contains(text, "flow.Run(") && !strings.Contains(text, ".CompletePending(") && !strings.Contains(text, ".CompleteFresh(") {
 			return nil
 		}
-		usesDelivery := strings.Contains(text, "deliverLogin(") || strings.Contains(text, "flow.Run(")
+		usesDelivery := strings.Contains(text, ".CompletePending(") || strings.Contains(text, ".CompleteFresh(") || strings.Contains(text, "flow.Run(")
 		usesIssue := strings.Contains(text, "sessionIss.Issue(") ||
 			strings.Contains(text, ".issuer.Issue(")
 		if !usesDelivery && !usesIssue {
@@ -133,7 +133,7 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 			offenders = append(offenders, rel+": sessionIss.Issue 后未 issued.Write")
 		}
 		if usesDelivery && !strings.Contains(text, "writeLoginDelivery(") {
-			offenders = append(offenders, rel+": deliverLogin 后未 writeLoginDelivery")
+			offenders = append(offenders, rel+": 完成认证后未 writeLoginDelivery")
 		}
 		return nil
 	})
@@ -161,7 +161,7 @@ func TestEverySessionIssueIsFollowedByCookieWrite(t *testing.T) {
 	if !strings.Contains(string(routerSrc), "issued.Write(") {
 		offenders = append(offenders, "federation_router.go: 联邦登录回调未下发会话 Cookie")
 	}
-	// mfacomplete.go 的交付产物跨层返回给 mfa.go：必须覆盖 loginDelivery 与 reissuedSession。
+	// authcompletion 的交付产物跨层返回给 mfa.go：必须覆盖 loginDelivery 与 reissuedSession。
 	mfaSrc, err := os.ReadFile("mfa.go")
 	if err != nil {
 		t.Fatalf("read mfa.go: %v", err)

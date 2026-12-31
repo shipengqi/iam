@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfachallenge"
 	"github.com/iam-platform/iam/apps/auth-service/internal/ratelimit"
@@ -42,11 +43,8 @@ type Router struct {
 	mfa         MFAVerifier
 	subject     *SubjectResolver
 	selfService *selfservice.Module
-	// needs_mfa 路径：待完成事务存储 + 会话签发 seam。
-	challenges mfachallenge.Store
-	sessionIss *sessionissue.Issuer
 	// completionModule 是 MFA 完成的唯一状态机；构造期装配完成，请求期只读。
-	completionModule *mfaComplete
+	completionModule *authcompletion.Module
 	limiter          *ratelimit.Limiter
 	// auditor 记录登录成功/失败的持久审计事实；生产由 outbox.Writer 支撑。
 	auditor *notify.Auditor
@@ -103,13 +101,8 @@ func NewRouter(deps RouterDeps) *Router {
 		issuer: deps.Issuer, auditor: deps.Auditor,
 		recovery: deps.Recovery, mfa: deps.MFA,
 		subject: deps.Subject, selfService: deps.SelfService,
-		challenges: deps.Challenges, sessionIss: deps.SessionIss,
 	}
-	// 复用 AuthUsecase 持有的唯一 authcompletion.Module 并注入持久审计，
-	// 不再构造第二份完成模块；状态机不持有 surface，Mount 时无需重建。
-	deps.Auth.Completion().WithAuditor(deps.Auditor)
-	r.completionModule = newMFAComplete(deps.Auth.Completion(), deps.MFA, deps.Challenges,
-		deps.SessionIss, deps.Issuer)
+	r.completionModule = authcompletion.New(deps.Auth, deps.Challenges).ForLogin(deps.SessionIss, deps.Issuer, deps.Auditor)
 	r.routesOn(deps.Surface)
 	return r
 }
@@ -231,8 +224,8 @@ func (r *Router) login(c *gin.Context) {
 	}
 	tenantID, _ := domain.TenantIDFromContext(ctx)
 	flow := passwordLogin{
-		auth: r.auth, auditor: r.auditor, iss: r.sessionIss, recovery: r.recovery,
-		issuer: r.issuer, secure: r.surface.CookieSecure(req),
+		auth: r.auth, auditor: r.auditor, completion: r.completionModule, recovery: r.recovery,
+		secure: r.surface.CookieSecure(req),
 	}
 	_, delivery, err := flow.Run(ctx, tenantID, req, in)
 	if err != nil {

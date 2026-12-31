@@ -186,7 +186,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	limiter := ratelimit.New(rdb, limits)
 
 	auditor := notify.NewAuditor(outbox.NewWriter(store))
-	authUC.Completion().WithAuditor(auditor)
+	// Completion adapters receive this auditor when constructed below.
 	mailer, err := newMailer(cfg)
 	if err != nil {
 		return nil, err
@@ -361,8 +361,8 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		webAuthnRouter = handler.NewWebAuthnRouter(handler.WebAuthnRouterDeps{
 			Surface: surface, Manager: waManager, Sessions: sessionStore,
 			SessionIss: sessionIss, SelfService: selfService,
-			Keys: keys, Completion: authUC.Completion(),
-			Challenges: challengeStore, Terms: termsService,
+			Keys: keys, Completion: authUC.Completion().WithAuditor(auditor),
+			Terms:  termsService,
 			Issuer: cfg.Issuer, Limiter: limiter,
 		})
 	}
@@ -387,7 +387,7 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 		samlProvider.SetReplayCache(federation.NewRedisReplayCache(rdb))
 		fedService := federation.NewService(
 			federation.NewGormProviderStore(store), federation.NewRedisStateStore(rdb),
-			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider, authUC.Completion(),
+			federation.NewGormUserResolver(store), sessionIss, cfg.Issuer, samlProvider, authUC.Completion().WithAuditor(auditor),
 			federation.WithSLORevocation(credRevocation),
 			federation.WithPagesBaseURL(cfg.PagesBaseURL))
 		fedRouter = handler.NewFederationRouter(handler.FederationRouterDeps{

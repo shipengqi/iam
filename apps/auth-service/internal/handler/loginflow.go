@@ -5,20 +5,15 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/sessionissue"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/usecase"
 	"github.com/iam-platform/iam/packages/go/notify"
 	"github.com/iam-platform/iam/packages/go/platform/response"
 )
-
-// 两个别名让 handler 内部签名保持可读，同时只有 sessionissue/authtxn 能定义其语义。
-type sessionTicket = sessionissue.Ticket
-type authtxnBinding = authtxn.Binding
 
 // captchaPointInput 是点选验证码的一次点击；Points 按用户点击顺序排列。
 type captchaPointInput struct {
@@ -103,15 +98,14 @@ type passwordLoginInput struct {
 	TermsVersionIDs []string            `json:"terms_version_ids,omitempty"`
 }
 
-// passwordLogin 是一个账密登录模块：它拥有认证、审计排序与凭据交付的先后关系。
-// 两个 HTTP 入口只在租户来源和响应写法上不同，不各自重述这条规则。
+// passwordLogin adapts both password entry points to authentication completion.
+// Email verification and failed-login audit remain specific to password login.
 type passwordLogin struct {
-	auth     *usecase.AuthUsecase
-	auditor  *notify.Auditor
-	iss      *sessionissue.Issuer
-	recovery RecoveryService
-	issuer   string
-	secure   bool
+	auth       *usecase.AuthUsecase
+	auditor    *notify.Auditor
+	completion *authcompletion.Module
+	recovery   RecoveryService
+	secure     bool
 }
 
 // Run 先确认账密，再落审计事实，最后交付凭据。任何一步失败都不交付。
@@ -153,26 +147,11 @@ func (l passwordLogin) Run(ctx context.Context, tenantID string, req *http.Reque
 			map[string]any{"identifier": result.User.Email},
 		)
 	}
-	// actor 只取权威主体，经统一的 authcompletion 审计 seam 落盘（F1 §1 fail-closed）。
-	// 未装配 completion 审计器的孤立单测回落到流程持有的 auditor。
-	if l.auth.Completion() != nil && l.auditor != nil {
-		l.auth.Completion().WithAuditor(l.auditor)
-		if err := l.auth.Completion().AuditLogin(ctx, result.Context); err != nil {
-			return nil, loginDelivery{}, err
-		}
-	} else if err := recordLoginAudit(ctx, l.auditor, result.User.ID, "", "success", req, nil); err != nil {
-		return nil, loginDelivery{}, err
-	}
-	delivery, err := deliverLogin(ctx, l.iss, tenantID, result.Context, in.Authorization.toBinding(), l.issuer, l.secure)
+	delivery, err := l.completion.DeliverFresh(ctx, result.Context, in.Authorization.toBinding(), l.secure)
 	return result, delivery, err
 }
 
-// loginDelivery 是一次登录交付的结果：会话 Cookie，或只服务本次授权的一次性事务。
-type loginDelivery struct {
-	UserID       string
-	Done         sessionissue.Completion
-	AuthorizeURL string
-}
+type loginDelivery = authcompletion.Delivery
 
 // DeviceMiddleware 是所有端点共用的设备事实注入点。它在 surface 的路由链最
 // 前面执行，让 handler、usecase 与 authcompletion 在一次请求内读到同一份
@@ -195,25 +174,6 @@ func withRequestDevice(ctx context.Context, req *http.Request) context.Context {
 		return ctx
 	}
 	return sso.WithDevice(ctx, sso.Device{IP: clientIP(req), UserAgent: req.UserAgent()})
-}
-
-// deliverLogin 把已完成的认证交给 sessionissue 决定交付方式。
-// 这是五个登录入口共用的唯一交付点：它们不再各自决定「建不建会话」。
-func deliverLogin(ctx context.Context, iss *sessionissue.Issuer, tenantID string,
-	subject authn.Context, bind *authtxn.Binding, issuer string, secure bool) (loginDelivery, error) {
-	ticket, err := iss.Admit(ctx, tenantID)
-	if err != nil {
-		return loginDelivery{}, err
-	}
-	done, err := iss.Complete(ctx, ticket, subject, bind, secure)
-	if err != nil {
-		return loginDelivery{}, err
-	}
-	out := loginDelivery{UserID: subject.UserID, Done: done}
-	if done.Transaction != "" && bind != nil {
-		out.AuthorizeURL = done.AuthorizeURL(issuer, ticket.TenantID(), *bind)
-	}
-	return out, nil
 }
 
 // writeLoginDelivery 写响应：会话模式下发 Cookie，事务模式返回可继续授权的 URL。

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authcompletion"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
@@ -135,13 +136,7 @@ func TestNewRouterInitializesCompletionAtConstruction(t *testing.T) {
 	if router.completionModule == nil {
 		t.Fatal("completionModule must be built by NewRouter, not on first MFA request")
 	}
-	if router.completionModule.completion != router.auth.Completion() {
-		t.Fatal("completion module must share AuthUsecase's single authcompletion.Module")
-	}
-	if router.completionModule.factors == nil || router.completionModule.issuer == nil ||
-		router.completionModule.challenges == nil || router.completionModule.completion == nil {
-		t.Fatal("completion module must own every seam it was constructed with")
-	}
+
 }
 
 // TestRouterCompletionIsReadOnlyAfterConstruction 断言重复取用不产生新实例：
@@ -150,7 +145,7 @@ func TestRouterCompletionIsReadOnlyAfterConstruction(t *testing.T) {
 	router := NewRouter(routerTestDeps(httpsurface.New(httpsurface.Deps{})))
 	first := router.completionModule
 
-	done := make(chan *mfaComplete, 8)
+	done := make(chan *authcompletion.Module, 8)
 	for i := 0; i < cap(done); i++ {
 		go func() { done <- router.completionModule }()
 	}

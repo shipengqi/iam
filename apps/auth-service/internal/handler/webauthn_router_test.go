@@ -509,7 +509,7 @@ func TestWebAuthnRestrictedEnrollAndPasswordPlusUPVerify(t *testing.T) {
 		Sessions: sessions, SessionIss: issuer, SelfService: testsupport.StubSelfService(sessions, issuer, completion, manager),
 		Keys:       authKeys,
 		Completion: completion,
-		Challenges: challenges, Issuer: "https://auth.example.com", Limiter: ratelimit.NewNoop(),
+		Issuer:     "https://auth.example.com", Limiter: ratelimit.NewNoop(),
 	})
 
 	// 1) 签发受限 PurposeEnroll 事务（模拟账密登录在仅允许 WebAuthn 策略下被拦截）。
