@@ -52,6 +52,8 @@ export interface ConsoleMock {
 export interface MockOptions {
   /** 默认 true；false 时不注入 token，用于验证未登录跳转。 */
   authenticated?: boolean;
+  /** Seed once per tab so refresh retries and login callbacks retain real browser storage. */
+  preserveSession?: boolean;
   /** 让指定路径返回 500 + INJECTED_FAILURE，用于验证逐集合错误与重试。 */
   fail?: string[];
   /** 跨应用 e2e：由调用方提供共享状态，使管理端写入能被托管页公开端点读到。 */
@@ -718,7 +720,7 @@ export function respond(state: ConsoleMockState, method: string, pathname: strin
     const from = params?.get("from") ?? "";
     const to = params?.get("to") ?? "";
     // 用行号模拟后端数值 id，使游标分页行为与真实仓库一致。
-    let rows = state.auditLogs.map((row, index) => ({
+    let rows: Row[] = state.auditLogs.map((row, index) => ({
       ...row, id: typeof row.id === "number" ? row.id : index + 1,
     }));
     if (actorLike) rows = rows.filter((row) => String(row.actor_id ?? "").includes(actorLike));
@@ -754,7 +756,9 @@ export async function mockConsole(page: Page, options: MockOptions = {}): Promis
   };
   const authenticated = options.authenticated ?? true;
 
-  await page.addInitScript(({ authenticated: signedIn }) => {
+  await page.addInitScript(({ authenticated: signedIn, preserveSession }) => {
+    const initialized = "iam_e2e_session_initialized";
+    if (preserveSession && sessionStorage.getItem(initialized)) return;
     localStorage.clear();
     sessionStorage.clear();
     if (signedIn) {
@@ -764,7 +768,8 @@ export async function mockConsole(page: Page, options: MockOptions = {}): Promis
       // 长过期时间：避免 TokenSession 主动刷新，测试中不应出现 token 端点请求。
       sessionStorage.setItem("iam_console_expires_at", String(Date.now() + 3_600_000));
     }
-  }, { authenticated });
+    if (preserveSession) sessionStorage.setItem(initialized, "1");
+  }, { authenticated, preserveSession: options.preserveSession ?? false });
 
   await page.route("**/config.json", (route) => {
     const origin = new URL(route.request().url()).origin;

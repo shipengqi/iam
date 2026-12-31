@@ -538,7 +538,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 配置字段加密（OIDC 签名私钥、IdP 与 Webhook 凭据） | 已实现，外部部署待验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §1、§6.3 |
 | 邮件/短信通道 | 已实现，真实收件/DNS/退信/配额待验收 | [邮件验收清单](runbooks/email-delivery-acceptance.md)、[TODO P1-B](TODO.md) |
 | 浏览器认证导航通用错误页（授权/联邦/SAML/登出） | 已实现，外部验收待 | §4.2；公共 HTTP 层及 pages-web 错误态回归 |
-| 托管页与管理台前端 | 已实现，外部验收待 | §4.2～§4.3、§11；认证事务的租户连续性、MFA 重签和页面切换在途保护通过 SDK 与 React 本地回归；控制台统一读取、写入与单对象草稿的本地回归覆盖取消、集合失效、对象切换、写响应应用及写入状态隔离；控制台 OIDC 与页面链接复用 SDK，共享刷新与凭据故障、过期跳转和回调终态通过本地回归；真实依赖全链路见 [TODO P1-B](TODO.md) |
+| 托管页与管理台前端 | 已实现，外部验收待 | §4.2～§4.3、§11；认证事务的租户连续性、MFA 重签和页面切换在途保护通过 SDK 与 React 本地回归；控制台统一读取、写入与单对象草稿的本地回归覆盖取消、集合失效、对象切换、写响应应用及写入状态隔离；控制台 OIDC 与页面链接复用 SDK，共享刷新与凭据故障通过本地单测；[浏览器回归](../apps/console-web/e2e/oidc-session.spec.ts) 覆盖 Userinfo 401 刷新恢复、网络/503 后保留同次请求 ID 并重试、单次过期跳转与签名回调恢复原页面、失败回调清理和安全文案；真实依赖全链路见 [TODO P1-B](TODO.md) |
 | DPoP、device_code、token_exchange 等协议补齐 | 部分实现 / 未实现 | [TODO P1-A](TODO.md) |
 | Helm/K8s、gRPC mTLS、MySQL 业务 profile、多副本 HA | 未验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §4、[TODO P1-B](TODO.md) |
 
