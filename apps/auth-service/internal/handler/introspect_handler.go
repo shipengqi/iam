@@ -1,29 +1,20 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
+	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/scopecheck"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/platform/response"
-	authpb "github.com/iam-platform/iam/packages/go/proto"
 )
-
-// Introspector 是 HTTP 端点所需的决策 seam。
-// 生产由本进程的 grpcserver.Server 实现——与 gRPC Authorize 共用同一份逻辑，
-// 且 AuthorizeClaims 直接消费已按受控 audience 完成的单次验签结果，不再重复 RSA 验签。
-type Introspector interface {
-	Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error)
-	AuthorizeClaims(ctx context.Context, req *authpb.AuthorizeRequest, claims oidc.TokenClaims) (*authpb.AuthorizeResponse, error)
-}
 
 // IntrospectInput 是集中式策略判定的请求体。身份不传 userID——由 token 解析，不可伪造。
 // TenantID 是调用方（资源服务器）自身的租户，配合 Basic 凭证定位调用方 client。
@@ -85,17 +76,6 @@ func isStateUnavailableError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.HTTPStatus >= 500
 }
 
-// audienceInScope 报告 token 的任一 audience 是否落在调用方登记的范围内。
-// 调用方登记多个 audience 时只需一次交集判定，不需要为每个 audience 重做验签。
-func audienceInScope(registered, tokenAudiences []string) bool {
-	for _, audience := range tokenAudiences {
-		if slices.Contains(registered, audience) {
-			return true
-		}
-	}
-	return false
-}
-
 // rfcIntrospect 是 RFC 7662 introspection 端点。调用方用 client_secret_basic
 // 认证；被检查的 token 只在 form body 中传递。标准响应只有 active:true 的
 // token 元数据，资源判定请走 /oauth2/authorize-check。
@@ -139,43 +119,28 @@ func (r *OIDCRouter) rfcIntrospect(c *gin.Context) {
 		return
 	}
 	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(c.Request.Context()))
-	caller, err := r.introspectAuth.Authenticate(ctx, tenantID, clientID, secret)
+	caller, err := r.clientAuth.Authenticate(ctx, tenantID, clientID, "client_secret_basic", secret, oidc.ClientAuthPolicy{ConfidentialOnly: true})
 	if err != nil {
-		if errors.Is(err, ErrIntrospectCallerDenied) {
+		if errors.Is(err, oidc.ErrClientAuthFailed) {
 			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
 			return
 		}
 		writeOAuthError(c.Writer, http.StatusServiceUnavailable, "temporarily_unavailable", "authoritative state unavailable")
 		return
 	}
-	// 调用方只能 introspect 自己登记的 audience 的 token；没有登记时无权限。
-	if len(caller.ResourceAudiences) == 0 {
-		writeIntrospection(c.Writer, inactive)
-		return
-	}
-	// 验签只做一次：调用方登记多个 audience 时逐个重试会把同一份 RSA 验签
-	// 重复 N 次，而 audience 归属在已验签的 claims 上判定结论完全相同。
-	claims, err := r.keys.VerifyAccessTokenAnyAudience(ctx, token)
-	if err != nil {
-		if isStateUnavailableError(err) {
+	inspection := r.authorization.Introspect(ctx, authz.TokenInput{
+		Token: token, TenantID: tenantID, AllowedAudiences: caller.ResourceAudiences,
+		DPoP: c.GetHeader("DPoP"), DPoPMethod: c.PostForm("dpop_method"), DPoPURL: c.PostForm("dpop_url"),
+	})
+	if inspection.ErrorCode != "" {
+		if inspection.ErrorCode == identity.ReasonStateUnavailable || isStateUnavailableError(inspection.Cause) {
 			writeOAuthError(c.Writer, http.StatusServiceUnavailable, "temporarily_unavailable", "authoritative state unavailable")
-			return
+		} else {
+			writeIntrospection(c.Writer, inactive)
 		}
-		writeIntrospection(c.Writer, inactive)
 		return
 	}
-	if !audienceInScope(caller.ResourceAudiences, claims.Audiences) || claims.TenantID != tenantID {
-		writeIntrospection(c.Writer, inactive)
-		return
-	}
-
-	// DPoP-bound token 的持有证明复用统一的 verifyDPoPBinding；introspect 按
-	// RFC 7662 把所有 token/证明失败映射为 200 active:false。
-	if err := verifyDPoPBinding(ctx, r.dpopVerify, claims.CNFJKT, c.GetHeader("DPoP"),
-		c.PostForm("dpop_method"), c.PostForm("dpop_url"), token); err != nil {
-		writeIntrospection(c.Writer, inactive)
-		return
-	}
+	claims := inspection.Claims
 
 	writeIntrospection(c.Writer, introspectionResponse{
 		Active:        true,
@@ -225,88 +190,40 @@ func (r *OIDCRouter) authorizeCheck(c *gin.Context) {
 	if tenantID == "" {
 		tenantID = strings.TrimSpace(in.TenantID)
 	}
-	// 请求级 memo：本端点会依次调用 VerifyAccessToken（DPoP/租户校验）与
-	// Authorize（策略判定），同一请求内复用 credentialgate 与 tenantadmission
-	// 结果，不跨请求缓存（ADR-0004/0005）。
+	// 请求级 memo 复用 credentialgate 与 tenantadmission 的权威状态读取，
+	// 不跨请求缓存（ADR-0004/0005）。
 	ctx := credentialgate.WithMemo(tenantadmission.WithRequestMemo(c.Request.Context()))
-	caller, err := r.introspectAuth.Authenticate(ctx, tenantID, clientID, secret)
+	caller, err := r.clientAuth.Authenticate(ctx, tenantID, clientID, "client_secret_basic", secret, oidc.ClientAuthPolicy{ConfidentialOnly: true})
 	if err != nil {
-		if errors.Is(err, ErrIntrospectCallerDenied) {
+		if errors.Is(err, oidc.ErrClientAuthFailed) {
 			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_client", "resource server authentication failed")
 			return
 		}
 		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "client store unavailable", nil))
 		return
 	}
-	// 调用方只能判定自己登记 resource_audiences 内的 audience；没有登记就是没有
-	// 判定范围，与 rfcIntrospect 同一条规则。audience 与 RBAC resource 分离后，
-	// 第三方资源端可以用已验证域名作为 audience，同时传路由模板或权限码作为 resource。
-	audience := strings.TrimSpace(in.Audience)
-	if audience == "" {
-		audience = strings.TrimSpace(in.Resource)
-	}
-	if len(caller.ResourceAudiences) == 0 || !slices.Contains(caller.ResourceAudiences, audience) {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
-			"resource not in caller's introspection scope", nil))
+	result := r.authorization.Authorize(ctx, authz.Request{
+		TokenInput: authz.TokenInput{Token: in.Token, TenantID: tenantID,
+			Audience: strings.TrimSpace(in.Audience), AllowedAudiences: caller.ResourceAudiences,
+			DPoP: in.DPoP, DPoPMethod: in.DPoPMethod, DPoPURL: in.DPoPURL},
+		Resource: in.Resource, Action: strings.ToLower(in.Action), OrgID: in.OrgID, Attrs: in.Attrs,
+		PermissionResource: in.PermissionResource, PermissionAction: in.PermissionAction,
+	})
+	switch result.ErrorCode {
+	case authz.CodeAudienceDenied, identity.ReasonTenantMismatch:
+		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden, "token or audience is outside caller's scope", nil))
 		return
-	}
-	// DPoP 持有证明复用统一的 verifyDPoPBinding，保留本端点 401 invalid_dpop_proof 语义。
-	claims, claimsErr := r.keys.VerifyAccessToken(ctx, in.Token, audience)
-	if claimsErr == nil {
-		if dpopErr := verifyDPoPBinding(ctx, r.dpopVerify, claims.CNFJKT, in.DPoP, in.DPoPMethod, in.DPoPURL, in.Token); dpopErr != nil {
-			writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", dpopErr.Error())
-			return
-		}
-	} else if strings.TrimSpace(in.DPoP) != "" {
-		writeOAuthError(c.Writer, http.StatusUnauthorized, "invalid_dpop_proof", errDPoPUnexpectedProof.Error())
+	case identity.ReasonStateUnavailable:
+		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable, "authorization check failed", nil))
 		return
-	}
-	// token 的租户必须就是调用方租户。验签成功时在这里直接拒绝，不让跨租户
-	// token 走到决策器；验签失败时 claims 不可信，由下面的 TenantId 钉死让
-	// 决策器用同一个租户再判一次（identity.Resolve 会给出 TENANT_MISMATCH）。
-	if claimsErr == nil && claims.TenantID != tenantID {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
-			"token does not belong to caller's tenant", nil))
-		return
-	}
-	authReq := &authpb.AuthorizeRequest{
-		Token:              in.Token,
-		TenantId:           tenantID,
-		Resource:           in.Resource,
-		Action:             strings.ToLower(in.Action),
-		OrgId:              in.OrgID,
-		Attrs:              in.Attrs,
-		PermissionResource: strings.TrimSpace(in.PermissionResource),
-		PermissionAction:   strings.TrimSpace(in.PermissionAction),
-	}
-	var resp *authpb.AuthorizeResponse
-	if claimsErr == nil {
-		// 单次验签：直接把已按受控 audience 验签的 claims 交给判定器，不再做第二次 RSA 验签。
-		resp, err = r.introspector.AuthorizeClaims(ctx, authReq, claims)
-	} else {
-		resp, err = r.introspector.Authorize(ctx, authReq)
-	}
-	if err != nil || resp == nil {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeStateUnavailable,
-			"authorization check failed", nil))
-		return
-	}
-	if resp.GetErrorCode() != "" {
-		writeOAuthError(c.Writer, http.StatusUnauthorized, resp.GetErrorCode(), "token is not valid")
-		return
-	}
-	// 决策器回传的租户事实也必须落在调用方租户内：TenantId 是判定作用域，
-	// IdentityTenantId 是身份所属域。任一越界都说明这次结论属于另一个租户，
-	// user_id / roles / policy_version 不能回传。
-	tenant, identityTenant := resp.GetTenantId(), resp.GetIdentityTenantId()
-	if (tenant != "" && tenant != tenantID) || (identityTenant != "" && identityTenant != tenantID) {
-		response.Fail(c.Writer, response.NewAPIError(response.CodeForbidden,
-			"authorization result is outside caller's tenant", nil))
+	case "":
+	default:
+		writeOAuthError(c.Writer, http.StatusUnauthorized, result.ErrorCode, "token is not valid")
 		return
 	}
 	response.OK(c.Writer, map[string]any{
-		"allowed": resp.GetAllowed(), "user_id": resp.GetUserId(),
-		"tenant_id": resp.GetTenantId(), "roles": resp.GetRoles(),
-		"policy_version": resp.GetPolicyVersion(), "actor_type": resp.GetActorType(),
+		"allowed": result.Allowed, "user_id": result.UserID,
+		"tenant_id": result.TenantID, "roles": result.Roles,
+		"policy_version": result.PolicyVersion, "actor_type": result.ActorType,
 	})
 }

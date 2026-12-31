@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
@@ -25,7 +26,9 @@ import (
 	"github.com/iam-platform/iam/packages/go/notify"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/gdpr"
-	authpb "github.com/iam-platform/iam/packages/go/proto"
+	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
+	"github.com/iam-platform/iam/packages/go/platform/platformauth"
+	"github.com/iam-platform/iam/packages/go/rbac"
 )
 
 var errNoClient = errors.New("testsupport: client not registered")
@@ -43,16 +46,37 @@ type ActiveStates struct{}
 
 func (ActiveStates) UserActive(context.Context, string, string) (bool, error) { return true, nil }
 
-// DenyIntrospector is the baseline decision seam for tests that do not
-// exercise the introspect endpoint.
-type DenyIntrospector struct{}
+// DenyPolicies is the fail-closed policy adapter for unrelated protocol tests.
+type DenyPolicies struct{}
 
-func (DenyIntrospector) Authorize(context.Context, *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error) {
-	return &authpb.AuthorizeResponse{Allowed: false}, nil
+func (DenyPolicies) Evaluate(context.Context, string, string, string, string, string, map[string]any) (rbac.Decision, error) {
+	return rbac.Decision{}, nil
 }
 
-func (DenyIntrospector) AuthorizeClaims(context.Context, *authpb.AuthorizeRequest, oidc.TokenClaims) (*authpb.AuthorizeResponse, error) {
-	return &authpb.AuthorizeResponse{Allowed: false}, nil
+type NoPlatform struct{}
+
+func (NoPlatform) Authorize(context.Context, string, string, string, string) (platformauth.Authority, error) {
+	return platformauth.Authority{}, nil
+}
+
+// ResourceClients uses the real confidential client authenticator in HTTP tests.
+func ResourceClients(tenant, clientID, secret string, audiences []string) *ResourceClientReader {
+	hash, err := passwordhash.Default().Hash(secret)
+	if err != nil {
+		panic(err)
+	}
+	return &ResourceClientReader{Client: &oidc.Client{TenantID: tenant, ClientID: clientID,
+		ClientType: "confidential", TokenEndpointAuthMethod: "client_secret_basic",
+		SecretHash: hash, Status: "active", ResourceAudiences: audiences}}
+}
+
+type ResourceClientReader struct{ Client *oidc.Client }
+
+func (r *ResourceClientReader) GetByClientID(_ context.Context, tenant, clientID string) (*oidc.Client, error) {
+	if r.Client.TenantID != tenant || r.Client.ClientID != clientID {
+		return nil, errNoClient
+	}
+	return r.Client, nil
 }
 
 // OIDCRouterOptions overrides the baseline in-memory adapters for a focused
@@ -73,13 +97,12 @@ type OIDCRouterOptions struct {
 	SessionClients sso.ClientIndex
 	// Consents 是 OAuth 同意记录；零值使用内存存储。用例需要断言
 	// 「拒绝的请求没有写入 grant」时必须显式注入同一个实例。
-	Consents       *consent.Service
-	Backchannel    handler.LogoutNotifier
-	Introspector   handler.Introspector
-	IntrospectAuth handler.IntrospectAuthenticator
-	States         identity.StateReader
-	Recovery       handler.RecoveryService
-	GDPR           *gdpr.Service
+	Consents      *consent.Service
+	Backchannel   handler.LogoutNotifier
+	Authorization *authz.Module
+	States        identity.StateReader
+	Recovery      handler.RecoveryService
+	GDPR          *gdpr.Service
 	// Pushed 是 PAR 存储；零值使用内存后端，与生产同一实现。
 	Pushed parstore.Store
 	// Permissions 是 scope 交集签发的权限来源；测试默认放行其请求的权限码。
@@ -144,10 +167,12 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 	if states == nil {
 		states = ActiveStates{}
 	}
-	introspector := opts.Introspector
-	if introspector == nil {
-		introspector = DenyIntrospector{}
+	authorization := opts.Authorization
+	if authorization == nil {
+		authorization = authz.New(authz.Deps{Verifier: keys, States: states, Admission: adm,
+			Policies: DenyPolicies{}, Platform: NoPlatform{}, DPoP: opts.DPoPVerify})
 	}
+
 	recovery := opts.Recovery
 	if recovery == nil {
 		recovery = NoopRecovery{}
@@ -178,9 +203,8 @@ func OIDCRouter(opts OIDCRouterOptions) *handler.OIDCRouter {
 		Auth: auth, Issuer: issuer, Admission: adm, Limiter: limiter,
 		Auditor: auditor, Sessions: sessions, SessionIss: sessionIss,
 		Revocation: revocation, SessionClients: sessionClients,
-		Backchannel: opts.Backchannel, Introspector: introspector,
-		IntrospectAuth: introspectAuth(opts.IntrospectAuth),
-		Consents:       consents, ConsentBase: "http://localhost:8080/pages",
+		Backchannel: opts.Backchannel, Authorization: authorization,
+		Consents: consents, ConsentBase: "http://localhost:8080/pages",
 		States: states, Recovery: recovery, GDPR: gdprService, Pushed: pushed,
 		DPoPVerify: opts.DPoPVerify,
 	})
@@ -192,14 +216,4 @@ type PermissivePermissions struct{}
 
 func (PermissivePermissions) PermissionsFor(_ context.Context, _ string, _ string) ([]string, error) {
 	return []string{"*"}, nil
-}
-
-// introspectAuth 默认允许测试客户端匿名调用；显式注入则完全交给调用方的策略。
-// 默认调用方没有登记 resource_audiences，因此 authorize-check 对任何 resource
-// 都失败关闭——需要判定范围的用例必须显式声明自己的调用方。
-func introspectAuth(injected handler.IntrospectAuthenticator) handler.IntrospectAuthenticator {
-	if injected != nil {
-		return injected
-	}
-	return handler.StaticIntrospectAuthenticator{}
 }

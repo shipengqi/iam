@@ -1,9 +1,6 @@
 package handler
 
 import (
-	"context"
-	"crypto/subtle"
-	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -105,32 +102,4 @@ func parseFormClientAuth(req *http.Request, form url.Values, opts clientAuthOpti
 		return clientCredentials{}, oidc.ProtocolError("invalid_request", "client_id is required")
 	}
 	return clientCredentials{ClientID: clientID, Method: "none"}, nil
-}
-
-var (
-	errDPoPProofRequired  = errors.New("DPoP proof required")
-	errDPoPProofInvalid   = errors.New("invalid DPoP proof")
-	errDPoPUnexpectedProof = errors.New("token is not DPoP-bound")
-)
-
-// verifyDPoPBinding is the single RFC 9449 cnf.jkt possession guard shared by
-// userinfo, RFC 7662 introspect, and authorize-check:
-//   - DPoP-bound token (cnfJKT != "") requires a valid proof matching cnfJKT;
-//   - Bearer token (cnfJKT == "") rejects any attached DPoP proof.
-func verifyDPoPBinding(ctx context.Context, verifier DPoPVerifier, cnfJKT, proof, method, uri, token string) error {
-	proof = strings.TrimSpace(proof)
-	if cnfJKT == "" {
-		if proof != "" {
-			return errDPoPUnexpectedProof
-		}
-		return nil
-	}
-	if proof == "" || verifier == nil || strings.TrimSpace(method) == "" || strings.TrimSpace(uri) == "" {
-		return errDPoPProofRequired
-	}
-	p, err := verifier.Verify(ctx, proof, method, uri, token)
-	if err != nil || subtle.ConstantTimeCompare([]byte(cnfJKT), []byte(p.JKT)) != 1 {
-		return errDPoPProofInvalid
-	}
-	return nil
 }

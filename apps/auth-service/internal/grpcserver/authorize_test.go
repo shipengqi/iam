@@ -5,9 +5,9 @@ import (
 	"net"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/scopecheck"
 	"github.com/iam-platform/iam/packages/go/domain"
 	"github.com/iam-platform/iam/packages/go/platform/db"
 	"github.com/iam-platform/iam/packages/go/platform/platformauth"
@@ -339,7 +339,7 @@ func TestAuthorizeCrossTenantPlatformTarget(t *testing.T) {
 	states := &fakeStates{active: map[string]bool{"p1": true}}
 	checker := &fakePolicyChecker{allow: true}
 	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: true, Allowed: true}}
-	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(7), Policies: checker, Platform: platform})
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(7), Policies: checker, Authorization: authz.New(authz.Deps{Verifier: testAccessVerifier{verifier}, States: states, Admission: admittedStub(7), Policies: checker, Platform: platform})})
 
 	req := authorizeReq()
 	req.TenantId = "tid"
@@ -374,7 +374,7 @@ func TestAuthorizeBindFailureNeverEntersCrossTenantPath(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "p1", TenantID: "pid", Audience: oidc.AdminAudience}}
 	states := &fakeStates{active: map[string]bool{"p1": true}}
 	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: true, Allowed: true}}
-	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(7), Policies: &fakePolicyChecker{allow: true}, Platform: platform})
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: states, Admission: admittedStub(7), Policies: &fakePolicyChecker{allow: true}, Authorization: authz.New(authz.Deps{Verifier: testAccessVerifier{verifier}, States: states, Admission: admittedStub(7), Policies: &fakePolicyChecker{allow: true}, Platform: platform})})
 
 	ctx := domain.WithTenant(context.Background(), "already-bound")
 	req := authorizeReq()
@@ -397,7 +397,7 @@ func TestAuthorizeCrossTenantWithoutGrantDenies(t *testing.T) {
 	verifier := fakeVerifier{claims: oidc.TokenClaims{Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience}}
 	checker := &fakePolicyChecker{allow: true}
 	platform := &fakePlatformChecker{authority: platformauth.Authority{Platform: false}}
-	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: &fakeStates{active: map[string]bool{"u1": true}}, Admission: admittedStub(7), Policies: checker, Platform: platform})
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: &fakeStates{active: map[string]bool{"u1": true}}, Admission: admittedStub(7), Policies: checker, Authorization: authz.New(authz.Deps{Verifier: testAccessVerifier{verifier}, States: &fakeStates{active: map[string]bool{"u1": true}}, Admission: admittedStub(7), Policies: checker, Platform: platform})})
 
 	req := authorizeReq()
 	req.TenantId = "other"
@@ -445,142 +445,5 @@ func TestAuthorizeIgnoresPermissionAttrs(t *testing.T) {
 	}
 	if checker.gotResource != "org:read" || checker.gotAction != "read" {
 		t.Fatalf("attrs overrode policy coords: %q/%q", checker.gotResource, checker.gotAction)
-	}
-}
-
-// TestAuthorizeScopeIsAuthorizationCeiling 证明 scope 真正参与判定：
-// 应用 token 的业务 scope 未覆盖请求的语义坐标时在策略判定之前拒绝，
-// 与 RBAC 拒绝区分为 SCOPE_INSUFFICIENT。
-func TestAuthorizeScopeIsAuthorizationCeiling(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{
-		Subject: "u1", TenantID: "t1", Audience: "https://orders.example", Scope: "openid orders:read",
-	}}
-	states := &fakeStates{active: map[string]bool{"u1": true}}
-	checker := &fakePolicyChecker{allow: true}
-	client := newAuthorizeClient(t, verifier, states, checker)
-
-	req := authorizeReq()
-	req.PermissionResource = "orders:write"
-	req.PermissionAction = "write"
-	resp, err := client.Authorize(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeScopeInsufficient {
-		t.Fatalf("out-of-scope response = %+v", resp)
-	}
-	if checker.calls != 0 {
-		t.Fatalf("scope rejection must short-circuit policy evaluation, calls = %d", checker.calls)
-	}
-
-	req.PermissionResource = "orders:read"
-	req.PermissionAction = "read"
-	resp, err = client.Authorize(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !resp.GetAllowed() || resp.GetErrorCode() != "" || checker.calls != 1 {
-		t.Fatalf("in-scope response = %+v, calls = %d", resp, checker.calls)
-	}
-}
-
-// TestAuthorizeBuiltinScopeUsesRBACOnly 保留 IAM 管理面语义：受众为 iam-admin
-// 的管理面 token 即使只带 OIDC 内建 scope 也由管理面 RBAC 判定，不会被 OAuth
-// 授权面误拒。
-func TestAuthorizeBuiltinScopeUsesRBACOnly(t *testing.T) {
-	verifier := fakeVerifier{claims: oidc.TokenClaims{
-		Subject: "u1", TenantID: "t1", Audience: oidc.AdminAudience, Scope: "openid profile",
-	}}
-	states := &fakeStates{active: map[string]bool{"u1": true}}
-	checker := &fakePolicyChecker{allow: true}
-	client := newAuthorizeClient(t, verifier, states, checker)
-
-	req := authorizeReq()
-	req.PermissionResource = "users:read"
-	req.PermissionAction = "read"
-	resp, err := client.Authorize(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !resp.GetAllowed() || checker.calls != 1 {
-		t.Fatalf("management token was rejected by scope gate: %+v calls=%d", resp, checker.calls)
-	}
-}
-
-// TestAuthorizeBusinessBuiltinOnlyScopeDenied 守护 R01：业务资源 token 即使只带
-// OIDC 内建 scope，也必须过 scope 覆盖检查，不能按「没有业务 scope」当成管理面
-// token 直接走 RBAC。默认受众 iam-userinfo 与自定义资源受众都适用。
-func TestAuthorizeBusinessBuiltinOnlyScopeDenied(t *testing.T) {
-	for _, audience := range []string{oidc.UserinfoAudience, "https://orders.example"} {
-		verifier := fakeVerifier{claims: oidc.TokenClaims{
-			Subject: "u1", TenantID: "t1", Audience: audience, Scope: "openid profile",
-		}}
-		checker := &fakePolicyChecker{allow: true}
-		client := newAuthorizeClient(t, verifier, &fakeStates{active: map[string]bool{"u1": true}}, checker)
-
-		req := authorizeReq()
-		req.PermissionResource = "orders:read"
-		req.PermissionAction = "read"
-		resp, err := client.Authorize(context.Background(), req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeScopeInsufficient {
-			t.Fatalf("audience %q builtin-only token = %+v, want SCOPE_INSUFFICIENT", audience, resp)
-		}
-		if checker.calls != 0 {
-			t.Fatalf("audience %q scope rejection must short-circuit policy, calls=%d", audience, checker.calls)
-		}
-	}
-}
-
-// TestAuthorizeBusinessNarrowedScopeDenied 守护 R01：请求的业务 scope 在 Narrow
-// 后全部被裁掉、只剩内建 scope 时，业务 token 同样不得跳过覆盖检查。
-func TestAuthorizeBusinessNarrowedScopeDenied(t *testing.T) {
-	narrowed := scopecheck.Narrow("openid orders:read orders:write", func(string) bool { return false })
-	if narrowed != "openid" {
-		t.Fatalf("narrowed scope = %q, want openid", narrowed)
-	}
-	verifier := fakeVerifier{claims: oidc.TokenClaims{
-		Subject: "u1", TenantID: "t1", Audience: "https://orders.example", Scope: narrowed,
-	}}
-	checker := &fakePolicyChecker{allow: true}
-	client := newAuthorizeClient(t, verifier, &fakeStates{active: map[string]bool{"u1": true}}, checker)
-
-	req := authorizeReq()
-	req.PermissionResource = "orders:read"
-	req.PermissionAction = "read"
-	resp, err := client.Authorize(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.GetAllowed() || resp.GetErrorCode() != grpcserver.CodeScopeInsufficient || checker.calls != 0 {
-		t.Fatalf("narrowed-scope token = %+v calls=%d, want SCOPE_INSUFFICIENT", resp, checker.calls)
-	}
-}
-
-// TestAuthorizeConsoleAdminScopeKeepsWildcard 记录既定契约：console:admin 仍是
-// 唯一通配业务权限码，是否放行仍由 RBAC 决定；管理面受众判定不改变该语义。
-func TestAuthorizeConsoleAdminScopeKeepsWildcard(t *testing.T) {
-	claims := oidc.TokenClaims{
-		Subject: "u1", TenantID: "t1", Audience: "https://orders.example", Scope: "openid console:admin",
-	}
-	req := authorizeReq()
-	req.PermissionResource = "orders:delete"
-	req.PermissionAction = "delete"
-
-	allowClient := newAuthorizeClient(t, fakeVerifier{claims: claims},
-		&fakeStates{active: map[string]bool{"u1": true}}, &fakePolicyChecker{allow: true})
-	resp, err := allowClient.Authorize(context.Background(), req)
-	if err != nil || !resp.GetAllowed() || resp.GetErrorCode() != "" {
-		t.Fatalf("console:admin allow response = %+v / %v", resp, err)
-	}
-
-	denyChecker := &fakePolicyChecker{allow: false}
-	denyClient := newAuthorizeClient(t, fakeVerifier{claims: claims},
-		&fakeStates{active: map[string]bool{"u1": true}}, denyChecker)
-	resp, err = denyClient.Authorize(context.Background(), req)
-	if err != nil || resp.GetAllowed() || resp.GetErrorCode() != "" || denyChecker.calls != 1 {
-		t.Fatalf("console:admin deny response = %+v / %v calls=%d", resp, err, denyChecker.calls)
 	}
 }

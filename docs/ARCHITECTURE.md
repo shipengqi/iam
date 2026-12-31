@@ -111,7 +111,8 @@ internal/
 ├── federation/    # 外部 IdP 联邦（含社交登录 Provider）
 ├── usecase/       # login, register, sso, token, mfa, logout
 ├── policysnapshot/# 策略快照 + MQ 失效 + 版本对账（集中鉴权）
-├── grpcserver/    # 权威 gRPC：ValidateToken / Authorize / GetSession 等
+├── authz/         # 传输无关的令牌授权与内省：受众、DPoP、租户、scope、Platform Grant、RBAC
+├── grpcserver/    # 权威 gRPC 适配：ValidateToken / Authorize / GetSession 等
 ├── tenantadmission/ # 租户地域准入 + 配置缓存 + fail-closed
 ├── lockout/ captcha/ mfa/ sso/ sessionissue/ ...
 └── domain/        # 复用 packages/go/domain 共享领域库
@@ -504,7 +505,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 审计链校验与检查点导出 | 已实现，多租户/大链路压测待 | [F2](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（管理端单遍全链校验并显式区分链头/检查点；导出按已签名检查点增量校验且 fail-closed；worker 按租户独立超时；篡改/截断/并发追加/检查点不可用回归与 `R20_PERF_TEST` 压测入口） |
 | 运营状态保留与清理 | 已实现，真实 PG/MySQL 大批量清理验收待 | [F2 §4](contracts/F2-DELIVERY-RECEIPT-CONTRACT.md)（worker 按保留期分批删除已发布且无未完成投递的 outbox、终态投递记录、已完成消费收据与操作回执；未完成投递及其原始事件/收据受保护；保留期即幂等/重放窗口，审计事实不清理；`000042` 清理索引与 `R22_PERF_TEST` 真库压测入口） |
 | PAR（RFC 9126）、AS Metadata、RFC 7662 introspect | 已实现，外部验收待 | §18、[ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) |
-| 权限点归属、audience 域名验证与授权面 | 已实现，双库/HA 待验收 | [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md)、[权限点契约](contracts/PERMISSION-POINT-CONTRACT.md)、§18 |
+| 权限点归属、audience 域名验证与授权面 | 已实现，外部验收待 | [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md)、[权限点契约](contracts/PERMISSION-POINT-CONTRACT.md)、§18；共享 `authz` 模块的单次验签、资源受众/租户隔离、DPoP 与管理模式边界已通过本地回归，双库/HA 见 [TODO P1-B](TODO.md) |
 | 验证码双轴与登录风控 | 已实现，真实 Redis 限流待验收 | §19 |
 | 应用级品牌覆盖 | 已实现 | [ADR-0014](adr/0014-app-level-branding-overlay.md)、[品牌契约](contracts/APP-BRANDING-CONTRACT.md)、§20 |
 | 配置字段加密（OIDC 签名私钥、IdP 与 Webhook 凭据） | 已实现，外部部署待验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §1、§6.3 |
@@ -687,7 +688,7 @@ M1 的模块 0～10 基础能力均已交付；本表只按“对外的能力边
 | F | 新增 PAR（RFC 9126）、RFC 8414 AS Metadata；OIDC Discovery 与 AS Metadata 共用字段源，issuer 一致；`revoke`/`end_session` 有 per-tenant 路由。 |
 | B | 新增 `app_permission_points` 与应用自助端点 `PUT /api/v1/apps/:appID/permission-points`；全量替换、幂等、消失点 deprecated；注册权限点不等于授权。 |
 | C | 业务 scope 参与 `Authorize` 判定；授权码与 `client_credentials` 签发都按主体实际 RBAC 权限做交集；`deny` 策略按同一 resource/action 匹配扣除权限码，租户作用域 SoD 命中时不签发业务权限码；业务 scope 只查应用 active 权限点目录。 |
-| E | 新增 RFC 7662 `POST /oauth2/introspect`（顶层 `active` 响应、`client_secret_basic`、无效 token 200 `active:false`）；原集中判定改名 `/oauth2/authorize-check`；删除旧 `/api/v1/introspect` 与 JS SDK `introspect()`。 |
+| E | RFC 7662 `POST /oauth2/introspect` 返回顶层 `active` 响应，采用 `client_secret_basic`，无效 token 为 200 `active:false`；集中判定为 `/oauth2/authorize-check`。HTTP 与 gRPC 使用传输无关的 `authz` 模块，显式验证允许的受众且每次请求只验签一次；资源模式始终限制调用方租户与业务 scope，管理模式固定 `iam-admin` 并可读取 Platform Grant。HTTP 直接复用 OAuth client 认证。 |
 | G | 新增 `app_verified_domains` 与 RFC 9728 well-known 挑战验证；业务 `resource_audiences` 不再走静态白名单，必须落在已验证域名下；运行时 `resource` 逐码点精确匹配，不匹配返回 `invalid_target`。 |
 
 配套约束见 [ADR-0013](adr/0013-resource-owned-permissions-and-audience-verification.md) 与 [权限点接入契约](contracts/PERMISSION-POINT-CONTRACT.md)。迁移 000036/000037 同时提供 PostgreSQL 与 MySQL 脚本，均在迁移声明中登记。

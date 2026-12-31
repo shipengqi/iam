@@ -1,7 +1,7 @@
 # 仓库与文档架构（Agent 操作手册）
 
 > 本文件是 agent 进入仓库的**唯一入口**。它回答四件事：代码在哪、依赖朝哪走、规则写在哪、状态只能记在哪。
-> 最后核对：2026-12-16。仓库结构或文档分层发生变化时，先改本文件，再改实现。
+> 最后核对：2026-12-31。仓库结构或文档分层发生变化时，先改本文件，再改实现。
 
 ## 1. 开工前固定阅读顺序
 
@@ -102,7 +102,7 @@ cli ─────────────> platform
 1. 进程入口：`apps/<app>/cmd/<app>/main.go`。
 2. 依赖装配：`internal/authapp/build.go`、`internal/adminapp/build.go`、worker 的 `config.go`。
 3. HTTP/gRPC 表面：`internal/handler/router.go`、`public_router.go`、`internal/grpcserver/server.go`。
-4. 能力包：`internal/oidc`、`internal/mfa`、`internal/sso`、`internal/datascope`、`internal/appbranding` 等。
+4. 能力包：`internal/authz`（HTTP/gRPC 共享的令牌授权与内省判定）、`internal/oidc`、`internal/mfa`、`internal/sso`、`internal/datascope`、`internal/appbranding` 等。
 5. 共享适配器：`packages/go/platform/*`；策略：`packages/go/rbac` 与 `internal/policysnapshot`。
 6. 领域类型：`packages/go/domain/*`。
 7. 测试：同包 `*_test.go`；跨模块用 `make test` / `make test-e2e*`。

@@ -2,7 +2,6 @@ package handler_test
 
 import (
 	"bytes"
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,18 +11,9 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/testsupport"
 	"github.com/iam-platform/iam/packages/go/platform/passwordhash"
-	authpb "github.com/iam-platform/iam/packages/go/proto"
 )
 
-type allowIntrospector struct{}
-
-func (allowIntrospector) Authorize(_ context.Context, _ *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error) {
-	return &authpb.AuthorizeResponse{Allowed: true, UserId: "u1", TenantId: "t1"}, nil
-}
-
-func (allowIntrospector) AuthorizeClaims(_ context.Context, _ *authpb.AuthorizeRequest, _ oidc.TokenClaims) (*authpb.AuthorizeResponse, error) {
-	return &authpb.AuthorizeResponse{Allowed: true, UserId: "u1", TenantId: "t1"}, nil
-}
+var callerKeys = oidc.NewKeyManager("https://auth.example.com", oidc.NewTestGate(nil, nil, nil, ""))
 
 func newCallerIntrospectRouter(t *testing.T, secretHash string) *handler.OIDCRouter {
 	t.Helper()
@@ -37,8 +27,7 @@ func newCallerIntrospectRouter(t *testing.T, secretHash string) *handler.OIDCRou
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t1:resource-server": client}}
 	return testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
-		Clients: clients, Issuer: "iss", Introspector: allowIntrospector{},
-		IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
+		Clients: clients, Issuer: "https://auth.example.com", Keys: callerKeys, Authorization: newDecision(callerKeys, true),
 	})
 }
 
@@ -62,7 +51,8 @@ func TestIntrospectRequiresResourceServerCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := newCallerIntrospectRouter(t, hash)
-	body := `{"tenant_id":"t1","token":"jwt","resource":"/api/v1/orders/:id","action":"get"}`
+	token := signedAccessToken(t, callerKeys, "t1", "/api/v1/orders/:id")
+	body := `{"tenant_id":"t1","token":"` + token + `","resource":"/api/v1/orders/:id","action":"get"}`
 
 	for _, tc := range []struct {
 		name, user, secret, requestBody string

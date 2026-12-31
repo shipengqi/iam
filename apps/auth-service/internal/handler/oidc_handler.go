@@ -12,9 +12,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
 	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
 	"github.com/iam-platform/iam/apps/auth-service/internal/credentialgate"
-	"github.com/iam-platform/iam/apps/auth-service/internal/dpop"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -74,8 +74,7 @@ type OIDCRouter struct {
 	logoutModule   *logout                        // 登出顺序与范围的唯一实现
 	sessionMgmt    *sessionmgmt.Service           // 会话/设备管理深模块
 	limiter        *ratelimit.Limiter
-	introspector   Introspector
-	introspectAuth IntrospectAuthenticator
+	authorization  *authz.Module
 	consents       *consent.Service
 	consentBase    string
 	terms          *terms.Service
@@ -107,10 +106,9 @@ type OIDCRouterDeps struct {
 	Revocation     platformcred.SubjectRevocation
 	SessionClients sso.ClientIndex
 	Backchannel    LogoutNotifier
-	Introspector   Introspector
-	IntrospectAuth IntrospectAuthenticator // introspect 调用方认证（RFC 7662）
-	Consents       *consent.Service        // OAuth 授权同意记录（R-06/R-10）
-	ConsentBase    string                  // 托管 consent 页根地址
+	Authorization  *authz.Module
+	Consents       *consent.Service // OAuth 授权同意记录（R-06/R-10）
+	ConsentBase    string           // 托管 consent 页根地址
 	States         identity.StateReader
 	Recovery       RecoveryService
 	// DPoPVerify 校验 DPoP 证明；token 端点与 introspect 共用同一 seam。
@@ -124,15 +122,13 @@ type OIDCRouterDeps struct {
 	Permissions PermissionReader
 }
 
-// DPoPVerifier 是端点层对 DPoP 证明校验的最小依赖（纯校验，不写 token）。
-type DPoPVerifier interface {
-	Verify(ctx context.Context, proof, method, uri, accessToken string) (dpop.Proof, error)
-}
+// DPoPVerifier 与共享决策模块使用同一个证明校验接口。
+type DPoPVerifier = authz.DPoPVerifier
 
 // NewOIDCRouter constructs the whole module in one call.
 func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 	if deps.Limiter == nil || deps.Sessions == nil || deps.SessionIss == nil || deps.Revocation == nil ||
-		deps.Introspector == nil || deps.IntrospectAuth == nil || deps.Consents == nil ||
+		deps.Authorization == nil || deps.Consents == nil ||
 		deps.Surface == nil || deps.Recovery == nil ||
 		deps.Auditor == nil || deps.States == nil || deps.SessionClients == nil ||
 		deps.Flow == nil || deps.Keys == nil || deps.Clients == nil || deps.Auth == nil ||
@@ -154,7 +150,7 @@ func NewOIDCRouter(deps OIDCRouterDeps) *OIDCRouter {
 		sessions: sessions, sessionIss: deps.SessionIss, subject: NewSubjectResolver(sessions, deps.Keys),
 		revocation:     deps.Revocation,
 		sessionClients: deps.SessionClients, logoutNotifier: deps.Backchannel,
-		introspector: deps.Introspector, introspectAuth: deps.IntrospectAuth, recovery: deps.Recovery,
+		authorization: deps.Authorization, recovery: deps.Recovery,
 		consents: deps.Consents, consentBase: deps.ConsentBase, dpopVerify: deps.DPoPVerify,
 		terms: termsService, gdpr: deps.GDPR, pushed: deps.Pushed, permissions: deps.Permissions,
 	}
@@ -1172,7 +1168,7 @@ func (r *OIDCRouter) revokeAccessToken(ctx context.Context, tenantID string, cli
 		}
 		return false, nil
 	}
-	if !audienceInScope(client.ResourceAudiences, claims.Audiences) || claims.TenantID != tenantID || claims.ClientID != client.ClientID {
+	if !authz.AudienceInScope(client.ResourceAudiences, claims.Audiences) || claims.TenantID != tenantID || claims.ClientID != client.ClientID {
 		return false, nil
 	}
 	// 单 Token 撤销只作用于明确获准的 JTI；同时知道 UserID 不得扩大为账号级。

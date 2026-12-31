@@ -93,7 +93,7 @@ func TestBothPasswordEntrypointsBlockAndSendVerification(t *testing.T) {
 	oidc := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
 		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Auth: uc,
 		Admission: adm, Sessions: sessions, SessionIss: issuer,
-		Revocation: revocation, Introspector: testsupport.DenyIntrospector{}, Recovery: recovery,
+		Revocation: revocation, Recovery: recovery,
 	})
 	body, _ := json.Marshal(map[string]string{"identifier": "alice@example.com", "password": "Str0ng!Password"})
 	for _, entry := range []struct {

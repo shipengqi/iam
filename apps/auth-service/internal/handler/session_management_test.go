@@ -47,7 +47,7 @@ func newSessionManagementRouter(t *testing.T) (http.Handler, *sso.MemoryStore) {
 	return testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
 		Surface: httpsurface.New(httpsurface.Deps{Admission: adm}), Auth: uc,
 		Admission: adm, Sessions: sessions, SessionIss: issuer,
-		Revocation: credRevocation, Introspector: testsupport.DenyIntrospector{}, Recovery: recovery,
+		Revocation: credRevocation, Recovery: recovery,
 	}), sessions
 }
 

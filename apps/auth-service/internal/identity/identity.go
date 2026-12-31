@@ -112,7 +112,7 @@ func (r *Resolver) Resolve(ctx context.Context, token, requestedTenant string) (
 }
 
 // ResolveClaims 在已完成验签的 TokenClaims 上执行租户绑定、准入与账号启用检查。
-// 供 HTTP /oauth2/authorize-check 复用同一次验签结果，消除重复 RSA 验签与临时 Resolver 分配。
+// 由 authz 模块在单次验签和受众/DPoP 检查之后调用，也供其他可信身份入口复用。
 func (r *Resolver) ResolveClaims(ctx context.Context, claims oidc.TokenClaims, requestedTenant string) (Resolved, string, error) {
 	if r == nil {
 		return Resolved{}, ReasonStateUnavailable, nil

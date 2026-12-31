@@ -58,8 +58,8 @@ func newRFCIntrospectRouterWith(t *testing.T, callerAudiences []string, dpopVeri
 	}
 	clients := &memClients{clients: map[string]*handler.Client{"t1:resource-server": client}}
 	router := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
-		Keys: keys, Issuer: issuer, Introspector: allowIntrospector{},
-		Clients: clients, IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
+		Keys: keys, Issuer: issuer,
+		Clients:    clients,
 		DPoPVerify: dpopVerify,
 	})
 	return router, keys

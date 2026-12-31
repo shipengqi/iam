@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/policysnapshot"
@@ -37,7 +38,7 @@ func TestB2AuthoritativePlatformTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifier := &fakeVerifier{claims: oidc.TokenClaims{Subject: puid, TenantID: pid}}
-	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: grpcserver.NewGormStateReader(store, grpcserver.NewGormAccountEligibility(store)), Admission: admittedStub(7), Policies: policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), 0), Platform: platform})
+	server := newTestServer(grpcserver.ServerDeps{Verifier: verifier, States: grpcserver.NewGormStateReader(store, grpcserver.NewGormAccountEligibility(store)), Admission: admittedStub(7), Policies: policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), 0), Authorization: authz.New(authz.Deps{Verifier: testAccessVerifier{verifier}, States: grpcserver.NewGormStateReader(store, grpcserver.NewGormAccountEligibility(store)), Admission: admittedStub(7), Policies: policysnapshot.NewWithStore(policysnapshot.NewGormSource(store), 0), Platform: platform})})
 	req := &authpb.AuthorizeRequest{Token: "fixture", TenantId: tid, Resource: "/api/v1/users", Action: "get"}
 	resp, err := server.Authorize(context.Background(), req)
 	if err != nil || !resp.GetAllowed() || !resp.GetPlatformAuthority() || resp.GetTenantId() != tid || resp.GetIdentityTenantId() != pid || resp.GetUserId() != puid {

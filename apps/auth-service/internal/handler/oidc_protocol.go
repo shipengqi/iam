@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
 	"github.com/iam-platform/iam/apps/auth-service/internal/httpsurface"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
@@ -91,7 +92,7 @@ func requestAbsoluteURI(req *http.Request) string {
 // 没有 cnf 的 token 带了证明同样拒绝。DPoP-bound token 绝不能被当作 Bearer 使用，
 // 否则「绑定」只是签发侧的一句话，资源端拿不到任何持有者证据。
 func (r *OIDCRouter) dpopProofError(c *gin.Context, claims oidc.TokenClaims, token string) string {
-	err := verifyDPoPBinding(c.Request.Context(), r.dpopVerify, claims.CNFJKT,
+	err := authz.VerifyDPoPBinding(c.Request.Context(), r.dpopVerify, claims.CNFJKT,
 		c.Request.Header.Get("DPoP"), c.Request.Method, requestAbsoluteURI(c.Request), token)
 	if err != nil {
 		return "invalid_dpop_proof"

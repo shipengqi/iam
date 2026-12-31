@@ -8,15 +8,13 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/iam-platform/iam/packages/go/platform/admincontract"
 	platformcred "github.com/iam-platform/iam/packages/go/platform/credentialrevocation"
 	"github.com/iam-platform/iam/packages/go/platform/credentialstate"
-	"github.com/iam-platform/iam/packages/go/platform/platformauth"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
 	"github.com/iam-platform/iam/apps/auth-service/internal/identity"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
-	"github.com/iam-platform/iam/apps/auth-service/internal/scopecheck"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -43,10 +41,10 @@ const (
 	CodeTenantDeleted        = tenantadmission.CodeTenantDeleted
 	CodeTenantNotFound       = tenantadmission.CodeTenantNotFound
 	CodeSessionNotFound      = "SESSION_NOT_FOUND"
-	CodeValidation           = "VALIDATION_ERROR"
+	CodeValidation           = authz.CodeValidation
 	// CodeScopeInsufficient 是 OAuth 授权面拒绝，与 RBAC 的策略拒绝区分：
 	// 前者表示 token 的 scope 从未覆盖该语义坐标，后者表示主体角色不允许。
-	CodeScopeInsufficient = "SCOPE_INSUFFICIENT"
+	CodeScopeInsufficient = authz.CodeScopeInsufficient
 )
 
 // CodeSuperAdminRole is a legacy business label, never platform authority.
@@ -103,49 +101,44 @@ type LockoutUserReader interface {
 // Server 实现 authpb.AuthServiceServer。
 type Server struct {
 	authpb.UnimplementedAuthServiceServer
-	verifier     TokenVerifier
-	sessions     SessionStore
-	states       StateReader
-	revocation   platformcred.SubjectRevocation
-	admission    tenantadmission.TenantAdmission
-	identity     *identity.Resolver
-	lockouts     LockoutStore
-	lockoutUsers LockoutUserReader
-	policies     PolicyChecker
-	platform     PlatformChecker
-	recovery     EmailVerificationSender
-}
-
-type PlatformChecker interface {
-	Authorize(context.Context, string, string, string, string) (platformauth.Authority, error)
+	sessions      SessionStore
+	states        StateReader
+	revocation    platformcred.SubjectRevocation
+	admission     tenantadmission.TenantAdmission
+	identity      *identity.Resolver
+	lockouts      LockoutStore
+	lockoutUsers  LockoutUserReader
+	policies      PolicyChecker
+	authorization *authz.Module
+	recovery      EmailVerificationSender
 }
 
 // ServerDeps is the production interface of the authoritative gRPC module.
 type ServerDeps struct {
-	Verifier     TokenVerifier
-	Sessions     SessionStore
-	States       StateReader
-	Admission    tenantadmission.TenantAdmission
-	Revocation   platformcred.SubjectRevocation
-	Policies     PolicyChecker
-	Platform     PlatformChecker
-	Lockouts     LockoutStore
-	LockoutUsers LockoutUserReader
-	Recovery     EmailVerificationSender
+	Verifier      TokenVerifier
+	Sessions      SessionStore
+	States        StateReader
+	Admission     tenantadmission.TenantAdmission
+	Revocation    platformcred.SubjectRevocation
+	Policies      PolicyChecker
+	Authorization *authz.Module
+	Lockouts      LockoutStore
+	LockoutUsers  LockoutUserReader
+	Recovery      EmailVerificationSender
 }
 
 // NewServer constructs the whole module in one call. A caller cannot
 // omit the authoritative revocation module and leave global sign-out half-applied.
 func NewServer(deps ServerDeps) *Server {
-	if deps.Sessions == nil || deps.Revocation == nil || deps.Policies == nil || deps.Platform == nil ||
+	if deps.Sessions == nil || deps.Revocation == nil || deps.Policies == nil || deps.Authorization == nil ||
 		deps.Lockouts == nil || deps.LockoutUsers == nil || deps.Recovery == nil {
 		panic("grpcserver: incomplete authoritative module dependencies")
 	}
 	s := &Server{
-		verifier: deps.Verifier, sessions: deps.Sessions, states: deps.States,
+		sessions: deps.Sessions, states: deps.States,
 		admission:  tenantadmission.MustAdmission(deps.Admission),
 		revocation: deps.Revocation,
-		policies:   deps.Policies, platform: deps.Platform,
+		policies:   deps.Policies, authorization: deps.Authorization,
 		lockouts: deps.Lockouts, lockoutUsers: deps.LockoutUsers, recovery: deps.Recovery,
 	}
 	s.identity = identity.New(identity.Deps{
@@ -357,144 +350,20 @@ func (s *Server) RevokeUserTokens(ctx context.Context, req *authpb.RevokeUserTok
 	return &authpb.RevokeUserTokensResponse{Revoked: true}, nil
 }
 
-// Authorize 是集中式认证鉴权入口：身份只从 token 解析，调用方无法伪造 userID。
-// 身份事实由 identity.Resolve 一次产出；本函数只做平台授权分支与策略判定的响应映射。
-// 鉴权拒绝（策略不放行）返回 allowed=false 且 error_code 为空；认证/系统失败
-// 返回 error_code 供调用方区分。
+// Authorize maps the management RPC into the shared transport-free decision module.
 func (s *Server) Authorize(ctx context.Context, req *authpb.AuthorizeRequest) (*authpb.AuthorizeResponse, error) {
-	return s.authorizeResolved(ctx, req, func(ctx context.Context, token, targetTenant string) (identity.Resolved, string, error) {
-		return s.identity.Resolve(ctx, token, targetTenant)
+	if req == nil {
+		return &authpb.AuthorizeResponse{ErrorCode: CodeTokenMissing}, nil
+	}
+	result := s.authorization.Authorize(ctx, authz.Request{
+		TokenInput: authz.TokenInput{Token: req.GetToken(), TenantID: req.GetTenantId(), Mode: authz.Management},
+		Resource:   req.GetResource(), Action: req.GetAction(), OrgID: req.GetOrgId(), Attrs: req.GetAttrs(),
+		PermissionResource: req.GetPermissionResource(), PermissionAction: req.GetPermissionAction(),
 	})
-}
-
-// AuthorizeClaims 在调用方已按受控 audience 完成单次验签的 claims 上执行同一份权威判定，
-// 消除 /oauth2/authorize-check 的二次 RSA 验签与每请求 Resolver 分配。
-func (s *Server) AuthorizeClaims(ctx context.Context, req *authpb.AuthorizeRequest, claims oidc.TokenClaims) (*authpb.AuthorizeResponse, error) {
-	return s.authorizeResolved(ctx, req, func(ctx context.Context, _, targetTenant string) (identity.Resolved, string, error) {
-		return s.identity.ResolveClaims(ctx, claims, targetTenant)
-	})
-}
-
-func (s *Server) authorizeResolved(
-	ctx context.Context,
-	req *authpb.AuthorizeRequest,
-	resolve func(ctx context.Context, token, targetTenant string) (identity.Resolved, string, error),
-) (*authpb.AuthorizeResponse, error) {
-	deny := func(code string) (*authpb.AuthorizeResponse, error) {
-		return &authpb.AuthorizeResponse{Allowed: false, ErrorCode: code}, nil
-	}
-	if req == nil || strings.TrimSpace(req.GetToken()) == "" {
-		return deny(CodeTokenMissing)
-	}
-	if strings.TrimSpace(req.GetResource()) == "" || strings.TrimSpace(req.GetAction()) == "" {
-		return deny(CodeValidation)
-	}
-
-	resolved, reason, cause := resolve(ctx, req.GetToken(), req.GetTenantId())
-	// 目标租户与身份所属域不同且已完成租户绑定时，identity 返回 ReasonTenantMismatch，
-	// 但事实是完整的。只有平台授权路径可以带着这个事实继续；绑定失败的 mismatch
-	// 与其余路径一律按拒绝处理，不能带着未绑定的 context 调平台 checker。
-	crossTenant := reason == CodeTenantMismatch && resolved.TargetDiffers && resolved.Bound
-	if reason != "" && !crossTenant {
-		if cause != nil {
-			slog.Debug("grpc authorize: resolution denied", "reason", reason, "error", cause)
-		}
-		return deny(reason)
-	}
-	tenantID := resolved.Claims.TenantID
-	if tenantID == "" {
-		return deny(CodeTenantMissing)
-	}
-	targetTenant := resolved.TargetTenant
-	ctx = resolved.TenantCtx
-
-	// Platform grants never come from ordinary role names or JWT claims.
-	// 平台身份域的操作者可以管理另一目标租户：目标租户是授权作用对象，
-	// 不是身份所属域；这条路径不得被上面的 mismatch 拒绝吞掉。
-	if s.platform != nil {
-		capability := "tenant.manage"
-		if targetTenant == tenantID && !strings.HasPrefix(req.GetResource(), "/api/v1/tenants") {
-			capability = "platform.manage"
-		}
-		grantTarget := targetTenant
-		if req.GetResource() == "/api/v1/tenants" {
-			grantTarget = ""
-		}
-		authority, perr := s.platform.Authorize(ctx, tenantID, resolved.Claims.Subject, grantTarget, capability)
-		if perr != nil {
-			return deny(CodeStateUnavailable)
-		}
-		if authority.Platform {
-			return &authpb.AuthorizeResponse{
-				Allowed: authority.Allowed, UserId: resolved.Claims.Subject,
-				TenantId: targetTenant, IdentityTenantId: tenantID,
-				PlatformAuthority: authority.Allowed, PlatformSuperadmin: authority.Superadmin,
-				PolicyVersion: resolved.Admission.PolicyVersion(),
-				ActorType:     identity.ActorTypeFor(resolved.Claims),
-			}, nil
-		}
-	}
-	if targetTenant != tenantID {
-		return deny(CodeTenantMismatch)
-	}
-	// 平台级租户管理端点不接受业务角色；契约声明为 tenant scope 的自助路由
-	// （当前 /tenants/me/config）仍走正常策略判定，否则业务管理员永远无法配置。
-	if strings.HasPrefix(req.GetResource(), "/api/v1/tenants") &&
-		!admincontract.TenantScopedPath(req.GetResource()) {
-		return &authpb.AuthorizeResponse{
-			UserId: resolved.Claims.Subject, TenantId: tenantID, IdentityTenantId: tenantID,
-			ActorType: identity.ActorTypeFor(resolved.Claims),
-		}, nil
-	}
-
-	// 策略快照是判定与版本的唯一来源；构造期保证装配，
-	// 绝不降级用 RolesFor + Check + 准入时的旧 policy_version 贴标签。
-	attrs := make(map[string]any, len(req.GetAttrs()))
-	for key, value := range req.GetAttrs() {
-		attrs[key] = value
-	}
-	// 策略对象是语义权限码，transport path 只用于平台授权分支。
-	// 语义坐标走显式字段；attrs 只承载 ABAC 属性，其中的同名旧 key 一律忽略，
-	// 否则调用方可以用属性覆盖授权主键。
-	resource := req.GetResource()
-	action := strings.ToLower(req.GetAction())
-	if code := strings.TrimSpace(req.GetPermissionResource()); code != "" {
-		resource = code
-	}
-	if semantic := strings.TrimSpace(req.GetPermissionAction()); semantic != "" {
-		action = semantic
-	}
-	// OAuth 授权面：只有可信受众为 IAM 管理面（iam-admin）的 token 由管理面
-	// RBAC 直接判定；业务资源 token（含 iam-userinfo 与自定义资源受众）一律
-	// 要求 scope 覆盖请求坐标。不能按「scope 里有没有业务码」区分管理面：
-	// 业务 token 可能只申请 openid，或业务 scope 在 Narrow 后全部被裁掉。
-	if !isManagementToken(resolved.Claims) &&
-		!scopecheck.Covers(resolved.Claims.Scope, resource, action) {
-		return &authpb.AuthorizeResponse{
-			Allowed: false, UserId: resolved.Claims.Subject, TenantId: tenantID,
-			IdentityTenantId: tenantID, ErrorCode: CodeScopeInsufficient,
-			ActorType: identity.ActorTypeFor(resolved.Claims),
-		}, nil
-	}
-	decision, err := s.policies.Evaluate(ctx, tenantID, resolved.Claims.Subject,
-		req.GetOrgId(), resource, action, attrs)
-	if err != nil {
-		slog.Error("grpc authorize: policy evaluation failed", "error", err,
-			"tenant", tenantID, "user", resolved.Claims.Subject)
-		return deny(CodeStateUnavailable)
-	}
 	return &authpb.AuthorizeResponse{
-		Allowed: decision.Allowed, UserId: resolved.Claims.Subject,
-		TenantId: tenantID, IdentityTenantId: tenantID,
-		PolicyVersion: decision.Version, Roles: decision.Roles,
-		ActorType: identity.ActorTypeFor(resolved.Claims),
+		Allowed: result.Allowed, UserId: result.UserID, TenantId: result.TenantID,
+		IdentityTenantId: result.IdentityTenantID, ActorType: result.ActorType,
+		Roles: result.Roles, PolicyVersion: result.PolicyVersion, ErrorCode: result.ErrorCode,
+		PlatformAuthority: result.PlatformAuthority, PlatformSuperadmin: result.PlatformSuperadmin,
 	}, nil
-}
-
-// isManagementToken 依据已验签 token 的主受众区分管理面与业务资源。
-// 管理面（console/pages-web）token 由 iam-admin 受众签发，其授权面由管理面
-// RBAC 表达；其他受众都按业务资源处理。受众来自 IAM 签名的 claims，
-// 且应用注册禁止第三方登记 iam-admin，调用方无法通过 scope 内容伪造身份。
-func isManagementToken(claims oidc.TokenClaims) bool {
-	return claims.Audience == oidc.AdminAudience
 }

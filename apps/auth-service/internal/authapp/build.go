@@ -19,6 +19,7 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/accountrecovery"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authn"
 	"github.com/iam-platform/iam/apps/auth-service/internal/authtxn"
+	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
 	"github.com/iam-platform/iam/apps/auth-service/internal/backchannel"
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
@@ -282,12 +283,6 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	}
 
 	stateReader := grpcserver.NewGormStateReader(store, grpcserver.NewGormAccountEligibility(store))
-	authImpl := grpcserver.NewServer(grpcserver.ServerDeps{
-		Verifier: keys, Sessions: sessionStore, States: stateReader,
-		Admission: admission, Revocation: credRevocation,
-		Policies: policySnapshots, Platform: platformauth.New(store),
-		Lockouts: lockouts, LockoutUsers: userStore, Recovery: resetSvc,
-	})
 
 	// 唯一的 HTTP surface：租户准入与 Cookie 安全策略只在这里装配一次，
 	// 所有端点模块共享同一份请求级策略。
@@ -321,14 +316,23 @@ func Build(ctx context.Context, cfg Config, infra Infra) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("start DPoP verifier: %w", err)
 	}
+	authorization := authz.New(authz.Deps{
+		Verifier: keys, States: stateReader, Admission: admission,
+		Policies: policySnapshots, Platform: platformauth.New(store), DPoP: dpopVerifier,
+	})
+	authImpl := grpcserver.NewServer(grpcserver.ServerDeps{
+		Verifier: keys, Sessions: sessionStore, States: stateReader,
+		Admission: admission, Revocation: credRevocation,
+		Policies: policySnapshots, Authorization: authorization,
+		Lockouts: lockouts, LockoutUsers: userStore, Recovery: resetSvc,
+	})
 	oidcRouter := handler.NewOIDCRouter(handler.OIDCRouterDeps{
 		Surface: surface, Flow: flow, Keys: keys, Clients: clients, Auth: authUC, Issuer: cfg.Issuer,
 		Admission: admission, Limiter: limiter, Auditor: auditor,
 		Sessions: sessionStore, SessionIss: sessionIss,
 		Revocation: credRevocation, SessionClients: sso.NewRedisClientIndex(rdb),
-		Backchannel: bcNotifier, Introspector: authImpl,
-		IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
-		Consents:       consents, ConsentBase: cfg.PagesBaseURL,
+		Backchannel: bcNotifier, Authorization: authorization,
+		Consents: consents, ConsentBase: cfg.PagesBaseURL,
 		States: stateReader, Recovery: resetSvc,
 		DPoPVerify: dpopVerifier, Terms: termsService, GDPR: gdprService,
 		Pushed: pushedRequests, Permissions: policySnapshots,

@@ -16,7 +16,6 @@ import (
 	"github.com/iam-platform/iam/apps/auth-service/internal/captcha"
 	"github.com/iam-platform/iam/apps/auth-service/internal/consent"
 	authcred "github.com/iam-platform/iam/apps/auth-service/internal/credentialrevocation"
-	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/handler"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
 	"github.com/iam-platform/iam/apps/auth-service/internal/mfa"
@@ -60,7 +59,7 @@ func (p e2eStaticPerms) PermissionsFor(_ context.Context, _, _ string) ([]string
 // TestE2EFullOAuth2PARConsentTokenIntrospectAuthorizeCheckAndRevoke 端到端串起完整 OAuth2 链路：
 // PAR 推送 -> authorize 触发同意挑战 -> JSON 读取同意页 -> POST /oauth2/consent 批准
 // -> authorization_code + PKCE 换取三件套 token -> RFC 7662 /oauth2/introspect
-// -> /oauth2/authorize-check（单次验签直通真实 grpcserver.Server.AuthorizeClaims）
+// -> /oauth2/authorize-check（单次验签直通真实 authz.Module.Authorize）
 // -> refresh_token 轮换与旧令牌重放拦截 -> /oauth2/revoke 单次验签吊销 -> 复查失效。
 func TestE2EFullOAuth2PARConsentTokenIntrospectAuthorizeCheckAndRevoke(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -122,19 +121,6 @@ func TestE2EFullOAuth2PARConsentTokenIntrospectAuthorizeCheckAndRevoke(t *testin
 	keys.GenerateKey("")
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys, adm, clients)
 
-	grpcSrv := grpcserver.NewServer(grpcserver.ServerDeps{
-		Verifier:     keys,
-		States:       &introspectStates{},
-		Sessions:     sessions,
-		Admission:    adm,
-		Revocation:   revocationSvc,
-		Policies:     &introspectPolicy{allow: true, roles: []string{"orders-viewer"}},
-		Platform:     introspectPlatform{},
-		Lockouts:     introspectLockouts{},
-		LockoutUsers: newMemStore(),
-		Recovery:     introspectSender{},
-	})
-
 	e2eUsers := newMemStore()
 	addUser(e2eUsers, "13800009999", "Str0ng!Pass")
 	e2eUsers.byID["u_e2e"] = e2eUsers.byID["u1"]
@@ -144,19 +130,18 @@ func TestE2EFullOAuth2PARConsentTokenIntrospectAuthorizeCheckAndRevoke(t *testin
 		lockout.NewService(lockout.NewMemoryBackend(), lockout.DefaultRetention), adm)
 
 	router := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
-		Flow:           flow,
-		Keys:           keys,
-		Clients:        clients,
-		Auth:           e2eAuth,
-		Issuer:         issuer,
-		Admission:      adm,
-		Sessions:       sessions,
-		SessionIss:     sessionIss,
-		Revocation:     revocationSvc,
-		Consents:       consent.New(&consent.MemoryStore{}),
-		Permissions:    e2eStaticPerms{"orders:read"},
-		Introspector:   grpcSrv,
-		IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
+		Flow:          flow,
+		Keys:          keys,
+		Clients:       clients,
+		Auth:          e2eAuth,
+		Issuer:        issuer,
+		Admission:     adm,
+		Sessions:      sessions,
+		SessionIss:    sessionIss,
+		Revocation:    revocationSvc,
+		Consents:      consent.New(&consent.MemoryStore{}),
+		Permissions:   e2eStaticPerms{"orders:read"},
+		Authorization: newDecision(keys, true),
 	})
 
 	// 1. PAR 推送授权请求（confidential client + PKCE + 自定义 audience）
@@ -294,7 +279,7 @@ func TestE2EFullOAuth2PARConsentTokenIntrospectAuthorizeCheckAndRevoke(t *testin
 		t.Fatalf("introspect before revoke = (%d, %v)", status, introBody)
 	}
 
-	// 7. 资源服务器调用 /oauth2/authorize-check（单次验签 -> grpcserver.Server.AuthorizeClaims）
+	// 7. 资源服务器调用 /oauth2/authorize-check（单次验签 -> authz.Module.Authorize）
 	//    先断言越权 scope（billing:write）被 SCOPE_INSUFFICIENT 拦截，再断言已授权的 orders:read 放行。
 	authorizeCheck := func(token, resource, action string) *httptest.ResponseRecorder {
 		payload := `{"tenant_id":"` + tenantID + `","token":"` + token + `","audience":"` + ordersAud + `","resource":"` + resource + `","action":"` + action + `"}`
@@ -395,14 +380,13 @@ func TestE2EClientCredentialsAntiEnumerationAndRevocation(t *testing.T) {
 	keys.GenerateKey("")
 	flow := oidc.NewFlow(oidc.NewMemoryCodeStore(), oidc.NewMemoryRefreshStore(), keys, tenantadmission.NewStubAdmission(), clients)
 	router := testsupport.OIDCRouter(testsupport.OIDCRouterOptions{
-		Flow:           flow,
-		Keys:           keys,
-		Clients:        clients,
-		Issuer:         "https://auth.e2e.example",
-		Sessions:       sessions,
-		Permissions:    e2eStaticPerms{"billing:read"},
-		Revocation:     platformcred.New(authcred.NewRedisSink(revocations, sessions), nil, oidc.DefaultRevocationTTL),
-		IntrospectAuth: handler.NewClientIntrospectAuthenticator(clients),
+		Flow:        flow,
+		Keys:        keys,
+		Clients:     clients,
+		Issuer:      "https://auth.e2e.example",
+		Sessions:    sessions,
+		Permissions: e2eStaticPerms{"billing:read"},
+		Revocation:  platformcred.New(authcred.NewRedisSink(revocations, sessions), nil, oidc.DefaultRevocationTTL),
 	})
 
 	callM2M := func(id, secret string) *httptest.ResponseRecorder {

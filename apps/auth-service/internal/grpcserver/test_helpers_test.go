@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/iam-platform/iam/apps/auth-service/internal/authz"
 	"github.com/iam-platform/iam/apps/auth-service/internal/grpcserver"
 	"github.com/iam-platform/iam/apps/auth-service/internal/lockout"
+	"github.com/iam-platform/iam/apps/auth-service/internal/oidc"
 	"github.com/iam-platform/iam/apps/auth-service/internal/sso"
 	"github.com/iam-platform/iam/apps/auth-service/internal/tenantadmission"
 	"github.com/iam-platform/iam/packages/go/domain"
@@ -33,7 +35,7 @@ func (testPolicy) Check(context.Context, string, string, string, string, string,
 	return false, nil
 }
 func (testPolicy) RolesFor(context.Context, string, string) ([]string, error) { return nil, nil }
-func (testPolicy) Invalidate(string)                                         {}
+func (testPolicy) Invalidate(string)                                          {}
 
 type testLockouts struct{}
 
@@ -59,8 +61,8 @@ func newTestServer(overrides grpcserver.ServerDeps) *grpcserver.Server {
 	deps := grpcserver.ServerDeps{
 		Admission: tenantadmission.NewStubAdmission(), Sessions: sso.NewMemoryStore(),
 		Revocation: platformcred.New(platformcred.NewMemorySink(), platformcred.NewMemoryReporter(), 0),
-		Policies:   testPolicy{}, Platform: testPlatform{},
-		Lockouts: testLockouts{}, LockoutUsers: testLockoutUsers{},
+		Policies:   testPolicy{},
+		Lockouts:   testLockouts{}, LockoutUsers: testLockoutUsers{},
 		Recovery: testVerificationSender{},
 	}
 	if overrides.Verifier != nil {
@@ -81,9 +83,7 @@ func newTestServer(overrides grpcserver.ServerDeps) *grpcserver.Server {
 	if overrides.Policies != nil {
 		deps.Policies = overrides.Policies
 	}
-	if overrides.Platform != nil {
-		deps.Platform = overrides.Platform
-	}
+
 	if overrides.Lockouts != nil {
 		deps.Lockouts = overrides.Lockouts
 	}
@@ -93,5 +93,21 @@ func newTestServer(overrides grpcserver.ServerDeps) *grpcserver.Server {
 	if overrides.Recovery != nil {
 		deps.Recovery = overrides.Recovery
 	}
+	if overrides.Authorization != nil {
+		deps.Authorization = overrides.Authorization
+	} else {
+		deps.Authorization = authz.New(authz.Deps{Verifier: testAccessVerifier{deps.Verifier},
+			States: deps.States, Admission: deps.Admission, Policies: deps.Policies, Platform: testPlatform{}})
+	}
 	return grpcserver.NewServer(deps)
+}
+
+// Test verifier adapters preserve the signature of pre-existing RPC fixtures.
+type testAccessVerifier struct{ verifier grpcserver.TokenVerifier }
+
+func (v testAccessVerifier) VerifyAccessTokenAnyAudience(ctx context.Context, token string) (oidc.TokenClaims, error) {
+	if v.verifier == nil {
+		return oidc.TokenClaims{}, oidc.ErrTokenRevoked
+	}
+	return v.verifier.VerifyToken(ctx, token)
 }
