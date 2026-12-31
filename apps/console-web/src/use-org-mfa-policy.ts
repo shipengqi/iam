@@ -7,7 +7,6 @@ import { api, type OrgMFAPolicy } from "./api.ts";
 import type { DataOrigin } from "./data.ts";
 import { MFA_FACTORS, type MfaFactor } from "./tenant-config.ts";
 import { useConsole } from "./store.tsx";
-import type { WriteResult } from "./write-ports.ts";
 import { useDraftCollection } from "./use-draft-collection.ts";
 import type { CollectionErrors } from "./collections.ts";
 
@@ -42,7 +41,7 @@ export function useOrgMfaPolicy(orgID: string | null): OrgMfaView {
   const writeRef = useRef(write);
   writeRef.current = write;
 
-  const view = useDraftCollection<OrgMFAPolicy, OrgMFAPolicy>({
+  const view = useDraftCollection<OrgMFAPolicy, OrgMFAPolicy, FactorChange>({
     collection: "orgMfa",
     load: () => (orgID ? api.loadOrgMFAPolicy(orgID) : Promise.resolve(null)),
     project: normalize,
@@ -58,9 +57,8 @@ export function useOrgMfaPolicy(orgID: string | null): OrgMfaView {
     validate: (draft) => draft.allowed_factors.length ? null : t("policies.error.mfaMethodsEmpty"),
     write: async (draft) => {
       if (!orgID) throw new Error("no org selected");
-      const result: WriteResult = await writeRef.current("ORG_MFA_SAVE", { id: orgID, policy: draft });
-      if (result.ok) return result;
-      throw result;
+      const result = await writeRef.current("ORG_MFA_SAVE", { id: orgID, policy: draft });
+      return result.ok ? { ...result, value: result.value as OrgMFAPolicy } : result;
     },
   }, orgID);
 

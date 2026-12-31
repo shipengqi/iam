@@ -3,14 +3,39 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTenantPolicyModule, previewCustomClaims, validate } from "./tenant-policy.ts";
+import { policyDraftOf, policyConfigOf, previewCustomClaims, validate } from "./tenant-policy.ts";
 import { tenantConfigFixture } from "./test-fixtures/data.ts";
 import type { TenantConfig } from "./tenant-config.ts";
 import type { PolicyDraft } from "./tenant-policy.ts";
 
+// Exercise pure policy rules through the same single-entity draft interface as the page.
+import { createDraftCollection } from "./draft-collection.ts";
+function createPolicyHarness(port: { load(): Promise<TenantConfig>; save(config: TenantConfig): Promise<TenantConfig> }) {
+  let failure: unknown;
+  const module = createDraftCollection<PolicyDraft, TenantConfig>({
+    collection: "policies", load: port.load, project: policyDraftOf,
+    patch: (_draft, next) => next as PolicyDraft, validate,
+    write: async (draft, server) => {
+      try {
+        const value = await port.save(policyConfigOf(server, draft));
+        return { ok: true, code: "OK", message: "", value, credential: null };
+      } catch (reason) { failure = reason; throw reason; }
+    },
+  });
+  return {
+    async load() { await module.load(); return module.snapshot().draft!; },
+    async save(draft: PolicyDraft) {
+      failure = undefined;
+      module.update(draft);
+      if (!await module.save()) throw failure ?? new Error(module.snapshot().error ?? "save refused");
+      return module.snapshot().draft!;
+    },
+  };
+}
+
 test("FE-23: clearing advanced JSON clears old server maps", async () => {
   const base = tenantConfigFixture();
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => ({ ...base, auth: { ...base.auth, features: { old: true }, custom_claims: { old: "value" } } }),
     save: async (config) => {
       assert.deepEqual(config.auth.features, {});
@@ -46,7 +71,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
     auth: { ...original.auth, captcha_image_enabled: true, captcha_behavior_enabled: false, require_mfa: true },
     password: { ...original.password, min_length: 10, require_symbol: false },
   };
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => original,
     save: async (config) => {
       saved.push(config);
@@ -137,7 +162,7 @@ test("load 投影三段草稿；save 写回全部可编辑字段并保留未知�
 test("非法草稿在写请求之前被拒绝", async () => {
   const original = tenantConfigFixture();
   let saveCalls = 0;
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => original,
     save: async () => { saveCalls++; return original; },
   });
@@ -190,7 +215,7 @@ test("非法草稿在写请求之前被拒绝", async () => {
 // 服务端 domain.TokenPolicy.Validate 是权威，这里只验证前端不会白跑一趟。
 test("凭据寿命草稿在写请求之前被拒绝", async () => {
   let saveCalls = 0;
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => tenantConfigFixture(),
     save: async () => { saveCalls++; return tenantConfigFixture(); },
   });
@@ -213,7 +238,7 @@ test("凭据寿命草稿在写请求之前被拒绝", async () => {
 
 test("凭据寿命缺字段时回填默认值；只改一项时另一项保持不变", async () => {
   const submitted: TenantConfig[] = [];
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => ({
       ...tenantConfigFixture(),
       // 模拟旧后端：auth 段没有 token 子对象。
@@ -240,7 +265,7 @@ test("wire 中两轴布尔缺省或类型不对时按服务端默认归一", asy
     },
   };
   const wire: TenantConfig[] = [];
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => original,
     save: async (config) => { wire.push(config); return config; },
   });
@@ -257,7 +282,7 @@ test("保存失败不替换加载基准，重试仍基于服务端原始配置",
   const original = tenantConfigFixture();
   const submitted: TenantConfig[] = [];
   let attempts = 0;
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => original,
     save: async (config) => {
       submitted.push(config);
@@ -284,7 +309,7 @@ test("保存失败不替换加载基准，重试仍基于服务端原始配置",
 test("wire 中布尔字段缺省或类型不对时按服务端默认归一", async () => {
   const fixture = tenantConfigFixture();
   // require_mfa 默认关闭；require_verified_email / sso_enabled / allow_register 默认开启。
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => ({
       ...fixture,
       auth: {
@@ -303,7 +328,7 @@ test("wire 中布尔字段缺省或类型不对时按服务端默认归一", asy
   assert.equal(draft.auth.ssoEnabled, true);
   assert.equal(draft.auth.allowRegister, true);
 
-  const enabled = createTenantPolicyModule({
+  const enabled = createPolicyHarness({
     load: async () => ({
       ...fixture,
       auth: { ...fixture.auth, require_mfa: true, sso_enabled: false, allow_register: false },
@@ -318,7 +343,7 @@ test("wire 中布尔字段缺省或类型不对时按服务端默认归一", asy
 
 test("wire 缺少 login 段字段时回填服务端默认值，behavior_captcha_after 0 保持为关闭", async () => {
   const fixture = tenantConfigFixture();
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => ({
       ...fixture,
       password: { ...fixture.password, reset_token_ttl_minutes: undefined as unknown as number },
@@ -350,7 +375,7 @@ test("高级 JSON 在请求前校验；未编辑字段与保留声明规则保�
     },
   };
   const saved: TenantConfig[] = [];
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => original,
     save: async (config) => { saved.push(config); return config; },
   });
@@ -413,7 +438,7 @@ test("验证码行为类型、难度与有效期 round-trip", async () => {
     },
   };
   const saved: TenantConfig[] = [];
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => original,
     save: async (config) => { saved.push(config); return config; },
   });
@@ -438,7 +463,7 @@ test("验证码行为类型、难度与有效期 round-trip", async () => {
 
 test("未知枚举归一为服务端默认，TTL 非整数按默认处理", async () => {
   const base = tenantConfigFixture();
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => ({
       ...base,
       auth: {
@@ -457,7 +482,7 @@ test("未知枚举归一为服务端默认，TTL 非整数按默认处理", asyn
 });
 
 test("非法行为类型、难度与越界 TTL 在写请求之前被拒绝", async () => {
-  const base = await createTenantPolicyModule({
+  const base = await createPolicyHarness({
     load: async () => tenantConfigFixture(),
     save: async (config) => config,
   }).load();
@@ -475,7 +500,7 @@ test("非法行为类型、难度与越界 TTL 在写请求之前被拒绝", asy
 
 test("独立开关不互相清空另一组参数", async () => {
   const wire: TenantConfig[] = [];
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => tenantConfigFixture(),
     save: async (config) => { wire.push(config); return config; },
   });
@@ -504,7 +529,7 @@ test("行为关闭时隐藏的越界阈值不阻断保存，写回前归一为 0
     login: { ...fixture.login, behavior_captcha_after: 25 },
   };
   const saved: TenantConfig[] = [];
-  const editor = createTenantPolicyModule({
+  const editor = createPolicyHarness({
     load: async () => original,
     save: async (config) => { saved.push(config); return config; },
   });

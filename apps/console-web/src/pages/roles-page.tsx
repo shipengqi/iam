@@ -6,7 +6,7 @@ import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
 import { emptyPage } from "../page-read.ts";
 import type { RoleBinding } from "../data.ts";
-import { useCollections, useConsole, useOrgDirectory, useConsolePage } from "../store";
+import { useCollections, useConsole, useOrgDirectory, useConsolePage, useConsoleResource } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
 import { scopeFromSelection, scopeLabel, selectionValue, tenantScope, type RoleScope } from "../scope.ts";
@@ -23,15 +23,18 @@ export function RolesPage() {
   const bindingPending = useWritePending("ROLE_BINDING_ADD");
   const delegationPublishPending = useWritePending("ROLE_DELEGATION_PUBLISH");
   const [confirmDeleteRole, setConfirmDeleteRole] = useState(false);
-  const [exclusions, setExclusions] = useState<Array<{ id: string; role_a_id: string; role_b_id: string }>>([]);
+  const exclusionRead = useConsoleResource(() => api.listRoleExclusions(), "exclusions", ["roles"]);
+  const exclusions = (exclusionRead.data?.items ?? []).map((item) => ({ id: String(item.id ?? ""), role_a_id: String(item.role_a_id ?? ""), role_b_id: String(item.role_b_id ?? "") }));
   const [exclRoleA, setExclRoleA] = useState("");
   const [exclRoleB, setExclRoleB] = useState("");
-  const [groups, setGroups] = useState<Array<{ id: string; display_name: string }>>([]);
-  const [groupBindings, setGroupBindings] = useState<Array<{ id: string; group_id: string; role_id: string }>>([]);
+  const groupRead = useConsoleResource(() => api.listGroups(), "groups", ["roles"]);
+  const groups = groupRead.data?.items ?? [];
+  const groupBindingRead = useConsoleResource(() => api.listGroupBindings(), "groupBindings", ["roles"]);
+  const groupBindings = groupBindingRead.data?.items ?? [];
   const [selectedGroupId, setSelectedGroupId] = useState("");
-  const [delegations, setDelegations] = useState<Array<{ id: string; delegate_binding_id?: string; role_id: string; org_id?: string; inherit?: boolean }>>([]);
+  const delegationRead = useConsoleResource(() => api.listDelegations(), "delegations", ["roles"]);
+  const delegations = delegationRead.data?.items ?? [];
   const [delegationDraft, setDelegationDraft] = useState({ delegateBindingId: "", roleId: "", orgId: "", inherit: false });
-  const [govReloadKey, setGovReloadKey] = useState(0);
   // 不预设样本角色 id：列表到达后由 items[0] 兜底，避免演示数据决定首屏选择。
   const [selectedId, setSelectedId] = useState<string>("");
   const [roleSearch, setRoleSearch] = useState("");
@@ -47,28 +50,6 @@ export function RolesPage() {
   );
   const roles = rolePage.items;
   useEffect(() => { setRoleOffset(0); }, [scope]);
-  useEffect(() => {
-    let live = true;
-    void Promise.allSettled([
-      api.listRoleExclusions(),
-      api.listGroups(),
-      api.listGroupBindings(),
-      api.listDelegations(),
-    ]).then(([exRes, gRes, gbRes, dRes]) => {
-      if (!live) return;
-      if (exRes.status === "fulfilled") {
-        setExclusions((exRes.value.items ?? []).map((item) => ({
-          id: String(item.id ?? ""),
-          role_a_id: String(item.role_a_id ?? ""),
-          role_b_id: String(item.role_b_id ?? ""),
-        })));
-      }
-      if (gRes.status === "fulfilled") setGroups(gRes.value.items ?? []);
-      if (gbRes.status === "fulfilled") setGroupBindings(gbRes.value.items ?? []);
-      if (dRes.status === "fulfilled") setDelegations(dRes.value.items ?? []);
-    });
-    return () => { live = false; };
-  }, [govReloadKey]);
   const [permissionSearch, setPermissionSearch] = useState("");
   const [permissionQuery, setPermissionQuery] = useState("");
   const [permissionOffset, setPermissionOffset] = useState(0);
@@ -87,8 +68,7 @@ export function RolesPage() {
   const [confirmBinding, setConfirmBinding] = useState<string | null>(null);
   const [member, setMember] = useState({ userId: "", orgId: "", inherit: false });
   const [userSearch, setUserSearch] = useState("");
-  const [userOptions, setUserOptions] = useState<{ id: string; name: string }[]>([]);
-  const [userSearching, setUserSearching] = useState(false);
+  const [userQuery, setUserQuery] = useState<string | null>(null);
   const directory = useOrgDirectory();
   const nodes = directory.flatten();
   const selected = roles.find((role) => role.id === selectedId) || roles[0] || null;
@@ -110,16 +90,17 @@ export function RolesPage() {
     "roles",
   );
   useEffect(() => {
+    setUserQuery(null);
     if (!addingMember) return;
-    let live = true;
-    setUserSearching(true);
-    const timer = setTimeout(() => {
-      void api.loadUsersPage({ q: userSearch, offset: 0, limit: 50 }).then((page) => {
-        if (live) setUserOptions(page.items.map((user) => ({ id: user.id, name: user.name })));
-      }).catch(() => { if (live) setUserOptions([]); }).finally(() => { if (live) setUserSearching(false); });
-    }, 275);
-    return () => { live = false; clearTimeout(timer); };
+    const timer = setTimeout(() => setUserQuery(userSearch), 275);
+    return () => clearTimeout(timer);
   }, [addingMember, userSearch]);
+  const userRead = useConsoleResource(
+    () => addingMember && userQuery !== null && userQuery === userSearch ? api.loadUsersPage({ q: userQuery, offset: 0, limit: 50 }) : Promise.resolve(null),
+    JSON.stringify([addingMember, userQuery, userSearch]), ["users"],
+  );
+  const userOptions = userRead.data?.items ?? [];
+  const userSearching = addingMember && (userQuery !== userSearch || userRead.loading);
   const reservedRole = selected?.code.toLowerCase() === "superadmin";
   const canEditRole = !!selected?.code && !reservedRole;
   const openEdit = () => {
@@ -184,7 +165,6 @@ export function RolesPage() {
     if (result.ok) {
       acknowledgedRef.current = { roleId: selected.id, permissions: target };
       setServerPermissionIds(target);
-      await rolePage.reload();
     } else {
       setSaveError(result.message);
     }
@@ -199,6 +179,8 @@ export function RolesPage() {
         actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={() => setCreating(true)}>{t("roles.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
+      {[exclusionRead, groupRead, groupBindingRead, delegationRead].map((read, index) => read.error ?
+        <ListHint role="alert" key={index}>{read.error} <button className="btn small" onClick={() => void read.reload()}>{t("common.reload")}</button></ListHint> : null)}
       <div className="split">
         <ScopeRail title={t("common.scope")} nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">
@@ -292,7 +274,7 @@ export function RolesPage() {
                 </select>
                 <button className="btn primary small" disabled={!selectedGroupId} onClick={async () => {
                   const res = await write("GROUP_BINDING_ADD", { groupId: selectedGroupId, roleId: selected.id });
-                  if (res.ok) { setSelectedGroupId(""); setGovReloadKey((k) => k + 1); }
+                  if (res.ok) { setSelectedGroupId(""); }
                 }}>绑定组</button>
               </div>
               {groupBindings.filter((gb) => gb.role_id === selected.id).map((gb) => {
@@ -302,8 +284,7 @@ export function RolesPage() {
                     <span>{grp?.display_name || gb.group_id}</span>
                     <PendingRegion target={gb.id}>
                       <button className="btn ghost small" onClick={async () => {
-                        const res = await write("GROUP_BINDING_REMOVE", { id: gb.id });
-                        if (res.ok) setGovReloadKey((k) => k + 1);
+                        await write("GROUP_BINDING_REMOVE", { id: gb.id });
                       }}>{t("common.remove")}</button>
                     </PendingRegion>
                   </div>
@@ -329,7 +310,7 @@ export function RolesPage() {
             </select>
             <button className="btn primary small" disabled={!exclRoleA || !exclRoleB || exclRoleA === exclRoleB} onClick={async () => {
               const res = await write("ROLE_EXCLUSION_CREATE", { roleAId: exclRoleA, roleBId: exclRoleB });
-              if (res.ok) { setExclRoleA(""); setExclRoleB(""); setGovReloadKey((k) => k + 1); }
+              if (res.ok) { setExclRoleA(""); setExclRoleB(""); }
             }}>添加互斥</button>
           </div>
           {exclusions.map((ex) => {
@@ -339,8 +320,7 @@ export function RolesPage() {
                 <span>{nameOf(ex.role_a_id)} ⇄ {nameOf(ex.role_b_id)}</span>
                 <PendingRegion target={ex.id}>
                   <button className="btn ghost small" onClick={async () => {
-                    const res = await write("ROLE_EXCLUSION_DELETE", { id: ex.id });
-                    if (res.ok) setGovReloadKey((k) => k + 1);
+                    await write("ROLE_EXCLUSION_DELETE", { id: ex.id });
                   }}>{t("common.delete")}</button>
                 </PendingRegion>
               </div>
@@ -371,7 +351,7 @@ export function RolesPage() {
             });
             if (res.ok) {
               setDelegationDraft({ delegateBindingId: "", roleId: "", orgId: "", inherit: false });
-              setGovReloadKey((k) => k + 1);
+
             }
           }}>发布委派</PendingButton>
           <div style={{ marginTop: 10 }}>
@@ -380,8 +360,7 @@ export function RolesPage() {
                 <span className="small">{roles.find((r) => r.id === d.role_id)?.name || d.role_id} · {d.org_id ? directory.name(d.org_id) : "全租户"}{d.inherit ? " (含子组织)" : ""}</span>
                 <PendingRegion target={d.id}>
                   <button className="btn ghost small" onClick={async () => {
-                    const res = await write("ROLE_DELEGATION_REVOKE", { id: d.id });
-                    if (res.ok) setGovReloadKey((k) => k + 1);
+                    await write("ROLE_DELEGATION_REVOKE", { id: d.id });
                   }}>{t("common.remove")}</button>
                 </PendingRegion>
               </div>
@@ -401,8 +380,7 @@ export function RolesPage() {
             const result = await write("ROLE_DELETE", { id: selected.id });
             if (result.ok) {
               setSelectedId("");
-              await rolePage.reload();
-            }
+                    }
             return result;
           }}
         />
@@ -415,7 +393,6 @@ export function RolesPage() {
           onClose={() => setConfirmBinding(null)}
           onConfirm={async () => {
             const result = await write("ROLE_BINDING_REMOVE", { roleId: selected.id, bindingId: confirmingBinding.id });
-            await memberPage.reload();
             return result;
           }}
         />
@@ -471,7 +448,6 @@ export function RolesPage() {
             });
             if (!result.ok) return;
             setMember({ userId: "", orgId: "", inherit: false }); setAddingMember(false);
-            await memberPage.reload();
           }}>
             <label className="full"><span>{t("nav.users")}</span><input type="search" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} placeholder={t("list.search")} aria-label={t("nav.users")} /></label>
             <label className="full"><span>{t("roles.selectUser")}</span><select value={member.userId} onChange={(event) => setMember({ ...member, userId: event.target.value })}>

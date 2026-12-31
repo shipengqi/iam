@@ -1,22 +1,16 @@
 // 应用品牌的纯深模块：字段白名单、校验与变更判定都在这里。
 // 这里没有租户事实和登录策略入口；空串保留给后端归一化，不在此悄悄改写。
 
-import { t } from "./i18n/index.ts";
 import type { AppBrandingOverlay, AppBrandingView } from "./data.ts";
 
-const COLOR = /^#[0-9A-Fa-f]{6}$/;
-export const HEADLINE_MAX = 60;
-export const DESC_MAX = 120;
-export const COPY_LOCALES_MAX = 10;
+import { validateBrandFields } from "./branding-fields.ts";
+export { HEADLINE_MAX, DESC_MAX, COPY_LOCALES_MAX } from "./branding-fields.ts";
 
 const EDITABLE_FIELDS = new Set<keyof AppBrandingOverlay>([
   "productName", "logoUrl", "faviconUrl", "primaryColor", "login",
 ]);
 
-function safeURL(value: string | undefined): boolean {
-  if (!value) return true;
-  return value.startsWith("https://") || (value.startsWith("/") && !value.startsWith("//"));
-}
+
 
 function stableCopy(overlay: AppBrandingOverlay): AppBrandingOverlay {
   const copy = overlay.login?.copy;
@@ -61,18 +55,7 @@ export function createAppBrandingEditor() {
     },
 
     validate(draft: AppBrandingOverlay): string | null {
-      if ((draft.productName ?? "").length > 80) return t("branding.error.productNameTooLong");
-      if (draft.primaryColor && !COLOR.test(draft.primaryColor)) return t("branding.error.primaryColor");
-      if (!safeURL(draft.logoUrl)) return t("branding.error.logoUrl");
-      if (!safeURL(draft.faviconUrl)) return t("branding.error.faviconUrl");
-      const copy = Object.entries(draft.login?.copy ?? {});
-      if (copy.length > COPY_LOCALES_MAX) return t("branding.error.tooManyCopyLocales");
-      for (const [tag, entry] of copy) {
-        if (!tag.trim()) return t("branding.error.emptyCopyLocale");
-        if ((entry.headline ?? "").length > HEADLINE_MAX) return t("branding.error.headlineTooLong");
-        if ((entry.desc ?? "").length > DESC_MAX) return t("branding.error.descTooLong");
-      }
-      return null;
+      return validateBrandFields(draft);
     },
 
     dirty(current: AppBrandingOverlay, baseline: AppBrandingOverlay): boolean {

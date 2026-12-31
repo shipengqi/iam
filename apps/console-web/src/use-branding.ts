@@ -3,16 +3,10 @@ import { t } from "./i18n/index.ts";
 // 读取 / 草稿 / 写 / 发布 / 错误 / 来源 / 重试由 useDraftCollection 拥有。
 
 import { useCallback, useMemo, useRef } from "react";
-import { api } from "./api.ts";
 import { useConsole } from "./store.tsx";
 import { createBrandingEditor, type BrandingFields } from "./branding-editor.ts";
 import type { Branding } from "./data.ts";
-import type { WriteResult } from "./write-ports.ts";
 import { useDraftCollection } from "./use-draft-collection.ts";
-
-const accepted = (value: unknown): WriteResult => ({
-  ok: true, code: "BRANDING.OK", message: "", value, credential: null,
-});
 
 export interface BrandingEditorView {
   draft: Branding | null;
@@ -28,7 +22,8 @@ export interface BrandingEditorView {
 }
 
 export function useBranding(): BrandingEditorView {
-  const { write } = useConsole();
+  const { write, readBranding } = useConsole();
+  const refresh = useRef(false);
   const writeRef = useRef(write);
   writeRef.current = write;
   const editor = useMemo(() => createBrandingEditor(), []);
@@ -36,19 +31,19 @@ export function useBranding(): BrandingEditorView {
   const view = useDraftCollection<Branding, Branding>({
     collection: "branding",
     // 品牌草稿与已发布配置同源于 admin API；公开登录页只读已发布列，草稿不泄露。
-    load: () => api.loadBranding(),
+    load: () => { const fresh = refresh.current; refresh.current = false; return readBranding(fresh); },
     project: (server) => editor.normalize(server),
     patch: (draft, change) => editor.update(draft, change as Partial<BrandingFields>),
     validate: (draft) => editor.validate(draft),
     write: async (draft) => {
       const result = await writeRef.current("BRANDING_SAVE", { config: draft });
-      if (result.ok) return accepted(result.value);
-      throw result;
+      if (result.ok) return { ...result, value: result.value as Branding };
+      return result;
     },
     publish: async () => {
       const result = await writeRef.current("BRANDING_PUBLISH", {});
-      if (result.ok) return accepted(result.value);
-      throw result;
+      if (result.ok) return { ...result, value: result.value as Branding };
+      return result;
     },
     publishGuard: (draft, baseline) => editor.dirty(draft, baseline) ? t("branding.publishBlocked") : null,
     dirty: (draft, baseline) => editor.dirty(draft, baseline),
@@ -64,6 +59,6 @@ export function useBranding(): BrandingEditorView {
     update: useCallback((patch) => view.update(patch), [view]),
     save: view.save,
     publish: view.publish,
-    reload: () => { void view.reload(); },
+    reload: () => { refresh.current = true; void view.reload(); },
   };
 }

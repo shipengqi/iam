@@ -2,19 +2,20 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { createElement as h } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { ConsoleProvider, useConsole, useConsoleActions, useConsoleUI } from "./store.tsx";
+import { ConsoleProvider, useConsole, useConsoleActions, useConsoleUI, useConsolePage } from "./store.tsx";
 import { api, resetTokenSession } from "./api.ts";
 import { tokenStore } from "./oidc.ts";
 import { AuditPage } from "./pages/audit-page.tsx";
 import { IdentityPage } from "./pages/identity-page.tsx";
 import { RolesPage } from "./pages/roles-page.tsx";
-import { useABACPolicies, type ABACView } from "./use-abac-policies.ts";
-import { createDraftCollection } from "./draft-collection.ts";
 import { createModalStack } from "./modal-stack.ts";
 import { generateResetPassword } from "./write-registry.ts";
 import { I18nProvider, t as translate, useI18n } from "./i18n/index.ts";
 import { OneTimeCredentialModal } from "./components.tsx";
 import { detectLocale } from "@iam/ui/i18n";
+import { useBranding } from "./use-branding.ts";
+import { useAppBranding } from "./use-app-branding.ts";
+import { fixtureData } from "./test-fixtures/data.ts";
 import { loadConsoleRuntimeConfig } from "./runtime-config.ts";
 
 const g = globalThis as any;
@@ -68,8 +69,8 @@ test("FE-17: query containing | is intact and total shares the guarded page snap
   const old = deferred<any>(), current = deferred<any>();
   const queries: any[] = [];
   ctx.mock.method(api, "loadABACPoliciesPage", (query: any) => { queries.push(query); return queries.length === 1 ? old.promise : current.promise; });
-  let result!: ABACView;
-  function Probe({ q }: { q: string }) { result = useABACPolicies({ q, offset: 50 }); return null; }
+  let result!: { total: number };
+  function Probe({ q }: { q: string }) { result = useConsolePage(api.loadABACPoliciesPage, { q, offset: 50 }, [], "abac"); return null; }
   let view!: ReactTestRenderer;
   await act(async () => { view = create(h(ConsoleProvider, null, h(Probe, { q: "old|term" }))); });
   mounted.push(view);
@@ -78,20 +79,6 @@ test("FE-17: query containing | is intact and total shares the guarded page snap
   await act(async () => old.resolve({ items: [], total: 99, offset: 50, limit: 50 }));
   assert.equal(queries[0].q, "old|term"); assert.equal(queries[1].q, "new|term");
   assert.equal(result.total, 7);
-});
-
-test("FE-17: create without a baseline is allowed only by the declared command adapter", async () => {
-  const writes: unknown[] = [];
-  const module = createDraftCollection({
-    collection: "abac", load: async () => { throw new Error("offline"); },
-    project: (page: { items: unknown[]; total: number }) => page, patch: page => page,
-    initialForSave: (operation) => operation === "create" ? { draft: { items: [], total: 0 }, server: { items: [], total: 0 } } : null,
-    write: async (_draft, _server, operation) => { writes.push(operation); return { ok: true, code: "OK", message: "", value: null, credential: null }; },
-  });
-  await module.load();
-  assert.equal(await module.save("save"), false);
-  assert.equal(await module.save("create"), true);
-  assert.deepEqual(writes, ["create"]);
 });
 
 test("FE-18: notice and theme updates do not rerender data/action subscribers", async (ctx) => {
@@ -210,4 +197,75 @@ test("FE-30: password classes and shuffle use independent unbiased draws", (ctx)
   assert.equal(password.length, 16);
   for (const pattern of [/[A-Z]/, /[a-z]/, /[2-9]/, /[!@#$%^&*]/]) assert.match(password, pattern);
   assert.equal(calls, 32, "one rejected draw + 16 character draws + 15 shuffle draws");
+});
+
+
+test("C9: tenant branding shares the initial GET and applies save/publish echoes", async (ctx) => {
+  browser(ctx);
+  tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 3600_000 });
+  let reads = 0;
+  const brand = { ...fixtureData().branding, logoUrl: "/assets/logo.svg" };
+  ctx.mock.method(api, "loadBranding", async () => { reads++; return brand; });
+  g.fetch = async (_url: unknown, init?: RequestInit) => new Response(JSON.stringify({ success: true, data:
+    init?.method === "PUT" ? { ...brand, productName: "server normalized", draftVersion: 3 } :
+    init?.method === "POST" ? { ...brand, productName: "server normalized", draftVersion: 3, publishedAt: "2026-12-31T00:00:00Z" } :
+    { items: [], providers: [], tokens: [] },
+  }), { headers: { "Content-Type": "application/json" } });
+  let editor!: ReturnType<typeof useBranding>;
+  let console!: ReturnType<typeof useConsole>;
+  function Probe() { editor = useBranding(); console = useConsole(); return null; }
+  await mount(h(Probe), ctx);
+  assert.equal(reads, 1);
+  await act(async () => editor.update({ productName: "input" }));
+  await act(async () => { assert.equal(await editor.save(), true); });
+  assert.equal(editor.draft?.productName, "server normalized");
+  assert.equal(console.data.branding.productName, "server normalized");
+  assert.equal(editor.dirty, false);
+  await act(async () => { assert.equal(await editor.publish(), true); });
+  assert.equal(editor.draft?.publishedAt, "2026-12-31T00:00:00Z");
+  assert.equal(reads, 1);
+  await act(async () => editor.reload());
+  assert.equal(reads, 2);
+});
+
+test("C9: app branding switches identity without retaining the prior overlay", async (ctx) => {
+  browser(ctx);
+  const later = deferred<any>();
+  ctx.mock.method(api, "loadAppBranding", (id: string) => id === "a" ? Promise.resolve({ overlay: { productName: "App A" }, resolved: fixtureData().branding, draftVersion: 1, verifiedDomains: [] }) : later.promise);
+  let editor!: ReturnType<typeof useAppBranding>;
+  function Probe({ id }: { id: string }) { editor = useAppBranding(id); return null; }
+  const view = await mount(h(Probe, { id: "a" }), ctx);
+  assert.equal(editor.draft?.productName, "App A");
+  await act(async () => view.update(h(ConsoleProvider, null, h(Probe, { id: "b" }))));
+  assert.equal(editor.draft, null);
+  assert.equal(editor.view, null);
+  await act(async () => later.reject(new Error("offline")));
+  assert.equal(editor.loading, false);
+  assert.equal(editor.draft, null);
+  assert.equal(await editor.save(), false);
+});
+
+test("C9: an ABAC create does not require a successful list baseline and invalidates the list", async (ctx) => {
+  browser(ctx);
+  tokenStore().write({ accessToken: "at", refreshToken: "rt", expiresAt: Date.now() + 3600_000 });
+  let created = false;
+  ctx.mock.method(api, "loadABACPoliciesPage", async () => {
+    if (!created) throw new Error("offline");
+    return { items: [], total: 1, offset: 0, limit: 50 };
+  });
+  g.fetch = async (_url: unknown, init?: RequestInit) => {
+    if (init?.method === "POST") created = true;
+    return new Response(JSON.stringify({ success: true, data: { items: [], providers: [], tokens: [] } }), { headers: { "Content-Type": "application/json" } });
+  };
+  let page!: ReturnType<typeof useConsolePage>;
+  let actions!: ReturnType<typeof useConsoleActions>;
+  function Probe() { page = useConsolePage(api.loadABACPoliciesPage, {}, [], "abac"); actions = useConsoleActions(); return null; }
+  await mount(h(Probe), ctx);
+  assert.ok(page.error);
+  await act(async () => {
+    const result = await actions.write("ABAC_CREATE", { input: { name: "policy", effect: "allow", resource: "*", action: "*", conditions: {}, priority: 1, enabled: true } });
+    assert.equal(result.ok, true);
+  });
+  assert.equal(page.error, null);
+  assert.equal(page.total, 1);
 });

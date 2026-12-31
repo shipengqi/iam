@@ -14,13 +14,6 @@ import type {
   TenantConfig,
 } from "./tenant-config.ts";
 
-export interface TenantPolicyPort {
-  /** 读取当前租户配置；adapter 负责 Bearer / 租户头。 */
-  load(): Promise<TenantConfig>;
-  /** 全量回传配置；adapter 通过写模块执行，成功后返回服务端确认的配置。 */
-  save(config: TenantConfig): Promise<TenantConfig>;
-}
-
 /** 高级声明的编辑态：保留用户原始 JSON 文本，未编辑时原样回传服务端基准。 */
 export interface AdvancedPolicyDraft {
   featuresJSON: string;
@@ -195,7 +188,7 @@ function boolOf(value: unknown, defaultWhenUnset: boolean): boolean {
   return typeof value === "boolean" ? value : defaultWhenUnset;
 }
 
-function draftOf(config: TenantConfig): PolicyDraft {
+export function policyDraftOf(config: TenantConfig): PolicyDraft {
   const policy = config.password;
   const auth = config.auth ?? {};
   const login = config.login ?? {};
@@ -251,7 +244,7 @@ function draftOf(config: TenantConfig): PolicyDraft {
   };
 }
 
-function withDraft(base: TenantConfig, draft: PolicyDraft): TenantConfig {
+export function policyConfigOf(base: TenantConfig, draft: PolicyDraft): TenantConfig {
   const features = parseFeatures(draft.advanced?.featuresJSON ?? "").value;
   const claims = parseClaims(draft.advanced?.customClaimsJSON ?? "").value;
   const [thresholdMin, thresholdMax] = POLICY_RANGES.behaviorCaptchaAfter;
@@ -378,31 +371,4 @@ export function validate(draft: PolicyDraft): string | null {
   const claims = parseClaims(draft.advanced?.customClaimsJSON ?? "");
   if (claims.error) return claims.error;
   return null;
-}
-
-export interface TenantPolicyEditor {
-  /** 加载并投影出可编辑草稿；重复调用以服务端最新配置为准。 */
-  load(): Promise<PolicyDraft>;
-  /** 提交草稿；返回服务端确认后的草稿，失败时加载基准不变。 */
-  save(draft: PolicyDraft): Promise<PolicyDraft>;
-}
-
-export function createTenantPolicyModule(port: TenantPolicyPort): TenantPolicyEditor {
-  let loaded: TenantConfig | null = null;
-
-  return {
-    async load() {
-      loaded = await port.load();
-      return draftOf(loaded);
-    },
-    async save(draft) {
-      if (!loaded) throw new Error(t("policies.error.notLoaded"));
-      const invalid = validate(draft);
-      if (invalid) throw new Error(invalid);
-      // 只有服务端确认后才替换基准，失败重试仍基于同一份原始配置。
-      const saved = await port.save(withDraft(loaded, draft));
-      loaded = saved;
-      return draftOf(saved);
-    },
-  };
 }

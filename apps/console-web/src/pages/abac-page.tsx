@@ -4,14 +4,22 @@ import { useState } from "react";
 import { Callout, ConfirmDialog, EmptyState, LoadingRows, Modal, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, Status } from "../components";
 import { ListFooter, ListHint, ListToolbar } from "../list-controls.tsx";
 import { abacDraftOf, abacInputOf, validateABACDraft, type ABACDraft } from "../abac-policy.ts";
-import { useABACPolicies } from "../use-abac-policies.ts";
+import type { ABACPolicyInput } from "../data.ts";
+import { api } from "../api.ts";
+import { useConsoleActions, useConsolePage } from "../store.tsx";
 import { usePendingAction } from "../pending-action.ts";
 
 export function ABACPage() {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
-  const { policies, total, loading, error, reload, create, save, remove } = useABACPolicies({ q: query, offset });
+  const { write } = useConsoleActions();
+  const { items: policies, total, loading, error, reload } = useConsolePage(
+    api.loadABACPoliciesPage, { q: query, offset, limit: 50 }, [], "abac",
+  );
+  const create = async (input: ABACPolicyInput) => (await write("ABAC_CREATE", { input })).ok;
+  const save = async (id: string, input: ABACPolicyInput) => (await write("ABAC_SAVE", { id, input })).ok;
+  const remove = async (id: string) => (await write("ABAC_DELETE", { id })).ok;
   const [editing, setEditing] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ id: string; name: string; kind: "delete" | "disable" } | null>(null);
   const [draft, setDraft] = useState<ABACDraft | null>(null);

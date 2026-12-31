@@ -105,6 +105,7 @@ cli ─────────────> platform
 3. HTTP/gRPC 表面：`internal/handler/router.go`、`public_router.go`、`internal/grpcserver/server.go`。
 4. 能力包：`internal/authcompletion`（统一认证完成、待完成挑战与登录交付）、`internal/authz`（HTTP/gRPC 共享的令牌授权与内省判定）、`internal/oauthauthorization`（PAR、授权与同意续接）、`internal/sessionlogout`（共享撤销与 Back-Channel 协调）、`internal/oidc`、`internal/mfa`、`internal/sso`、`internal/datascope`、`internal/appbranding` 等。
    管理端的 `service.MemberService` 统一成员视图与成员关系读写；`internal/authhost` 适配 auth-service 的锁定状态读取、解锁与邮箱验证请求。
+   控制台的 `console-read` 管理全局、分页和子资源读取及加载租约；`draft-collection` 管理单对象编辑与写响应基准，领域投影保持纯函数。页面通过 `store` 的读取 hooks 或 `use-draft-collection` 接入，不自行维护请求取消与失效刷新。
 5. 共享适配器：`packages/go/platform/*`；其中 `deliveryledger` 统一 Webhook 载荷与事件目录、消费收据、独立投递账本、租户级投递查询和运营表保留清理，供管理端与 worker 共用。策略：`packages/go/rbac` 与 `internal/policysnapshot`。
 6. 领域类型：`packages/go/domain/*`。
 7. 测试：同包 `*_test.go`；跨模块用 `make test` / `make test-e2e*`。

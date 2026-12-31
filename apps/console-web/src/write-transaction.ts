@@ -52,7 +52,7 @@ export function createAdminWriteModule({ isConnected: connected, effects, http }
         throw { code: "FEATURE_UNAVAILABLE", message: spec.gapMessage ?? (spec.label + t("common.featureUnavailableSuffix")) };
       }
       const value = await http.perform(spec);
-      if (spec.refresh === "server") effects.invalidate(invalidatedCollections(spec.intent));
+      if (spec.refresh === "server") effects.invalidate(invalidatedCollections(spec.intent), value);
       const credential = spec.onCredential ? spec.onCredential(value) : null;
       const message = spec.label + t("audit.success");
       const code = spec.intent + ".OK";

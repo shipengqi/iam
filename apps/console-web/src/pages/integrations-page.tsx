@@ -5,7 +5,7 @@ import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, Origin
 import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
 import type { Webhook } from "../data.ts";
-import { useCollections, useConsole } from "../store";
+import { useCollections, useConsole, useConsoleResource } from "../store";
 import { useWritePending } from "../write-pending.ts";
 import { nextStatus } from "../status.ts";
 import { DEFAULT_WEBHOOK_EVENTS, WEBHOOK_EVENTS } from "../webhook-events.ts";
@@ -35,7 +35,7 @@ function validateWebhookForm(url: string, events: string[], secret: string): str
 }
 
 export function IntegrationsPage() {
-  const { data, origins, notify, write } = useConsole();
+  const { data, origins, write } = useConsole();
   const { loading, errors, retry } = useCollections(["scimTokens", "webhooks"]);
   const addingPending = useWritePending("SCIM_TOKEN_CREATE");
   const creatingWebhookPending = useWritePending("WEBHOOK_CREATE");
@@ -47,8 +47,12 @@ export function IntegrationsPage() {
   const [editWebhookForm, setEditWebhookForm] = useState({ url: "", secret: "", events: [] as string[] });
   const editWebhookPending = useWritePending("WEBHOOK_UPDATE", editingWebhook?.id);
   const [deliveriesHook, setDeliveriesHook] = useState<Webhook | null>(null);
-  const [deliveries, setDeliveries] = useState<Array<{ id: string; event_id: string; status: string; attempts: number; last_error?: string; created_at: string }>>([]);
-  const [deliveriesLoading, setDeliveriesLoading] = useState(false);
+  const deliveryRead = useConsoleResource(
+    () => deliveriesHook ? api.listWebhookDeliveries(deliveriesHook.id) : Promise.resolve(null),
+    deliveriesHook?.id ?? null, ["webhooks"],
+  );
+  const deliveries = deliveryRead.data?.items ?? [];
+  const deliveriesLoading = deliveryRead.loading;
   const [confirmWebhook, setConfirmWebhook] = useState<Webhook | null>(null);
   const [webhookFormError, setWebhookFormError] = useState<string | null>(null);
   const [webhookForm, setWebhookForm] = useState({ url: "", secret: "", events: [...DEFAULT_WEBHOOK_EVENTS] as string[] });
@@ -155,12 +159,6 @@ export function IntegrationsPage() {
                         className="btn ghost small"
                         onClick={() => {
                           setDeliveriesHook(item);
-                          setDeliveriesLoading(true);
-                          setDeliveries([]);
-                          void api.listWebhookDeliveries(item.id)
-                            .then((res) => setDeliveries(res.items ?? []))
-                            .catch((err) => notify(err instanceof Error ? err.message : "加载投递记录失败", "error"))
-                            .finally(() => setDeliveriesLoading(false));
                         }}
                       >投递记录</button>
                       <button
@@ -206,6 +204,7 @@ export function IntegrationsPage() {
 
       {deliveriesHook ? (
         <Modal title={`Webhook 投递记录 · ${deliveriesHook.url}`} onClose={() => setDeliveriesHook(null)} footer={<button className="btn primary" onClick={() => setDeliveriesHook(null)}>{t("common.close")}</button>}>
+          {deliveryRead.error ? <ListHint role="alert">{deliveryRead.error} <button className="btn small" onClick={() => void deliveryRead.reload()}>{t("common.reload")}</button></ListHint> : null}
           {deliveriesLoading ? <p className="small">{t("common.loading")}</p> : null}
           {!deliveriesLoading && deliveries.length === 0 ? <p className="subtle small">暂无投递记录。</p> : null}
           {!deliveriesLoading && deliveries.length > 0 ? (

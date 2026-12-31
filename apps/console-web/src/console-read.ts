@@ -8,6 +8,7 @@ import { emptyData, emptyOrigins } from "./data.ts";
 import { toConsoleError } from "./console-error.ts";
 import { resolveLoadErrors, resolveOrigins, type LoadErrors, type LoadedCollection, type OriginLoadResults } from "./origins.ts";
 import type { CollectionPage, CollectionQuery } from "./api.ts";
+import { emptyPage } from "./page-read.ts";
 import type { PageLoader } from "./page-read.ts";
 
 /** One server-paginated read. It shares the module's lifetime and invalidation. */
@@ -25,6 +26,19 @@ export interface ConsolePageHandle<T> {
    */
   reload: (load?: PageLoader<T>) => Promise<void>;
   close: () => void;
+}
+
+export interface ConsoleResourceSnapshot<T> {
+  data: T | null;
+  loading: boolean;
+  error: string | null;
+}
+
+export interface ConsoleResourceHandle<T> {
+  snapshot(): ConsoleResourceSnapshot<T>;
+  subscribe(listener: () => void): () => void;
+  reload(load?: () => Promise<T | null>): Promise<void>;
+  close(): void;
 }
 
 export interface ConsoleReadPort {
@@ -174,67 +188,115 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
     active?.release();
     active = null;
   };
-  // 服务端分页列表也是本模块的读取集合：一次失效扇出到所有在订阅的页面，
-  // 写操作不会因为宿主忘记刷新而留下旧快照。Handle 的生命周期由订阅决定：
-  // StrictMode 的 simulated unmount 会先退订再重新订阅，页面必须能重新加载，
-  // 否则第一次加载被取消后，仍订阅着的组件会永远停在 loading。
-  const pages = new Set<{ collection?: LoadedCollection; reload: () => void; cancel: () => void }>();
-  const page = <T,>(load: PageLoader<T>, query: CollectionQuery, collection?: LoadedCollection): ConsolePageHandle<T> => {
-    const limit = query.limit ?? 50;
-    // 投影可以被替换而不换句柄：句柄身份只由查询决定。
+  // Every subscribed list or sub-resource shares cancellation and invalidation.
+  const resources = new Set<{ collections: readonly LoadedCollection[]; reload: () => Promise<void>; cancel: () => void }>();
+  const leases = new Map<symbol, readonly LoadedCollection[]>();
+  const loadingChanged = () => publish({ ...state, loading: [...new Set([...leases.values()].flat())] });
+  const acquire = (collections: readonly LoadedCollection[]) => {
+    const token = Symbol();
+    leases.set(token, collections);
+    const releaseExternal = acquireLoading(collections);
+    loadingChanged();
+    return () => {
+      if (!leases.delete(token)) return;
+      releaseExternal();
+      loadingChanged();
+    };
+  };
+  const resource = <T,>(load: () => Promise<T | null>, collections: readonly LoadedCollection[] = []): ConsoleResourceHandle<T> => {
     let projection = load;
-    let snapshot: ConsolePageSnapshot<T> = {
-      items: [], total: 0, offset: query.offset ?? 0, limit, loading: false, error: null,
-    };
-    let generation = 0;
+    let snapshot: ConsoleResourceSnapshot<T> = { data: null, loading: false, error: null };
+    let run = 0;
     let active = false;
-    const listeners = new Set<() => void>();
-    const publish = (next: ConsolePageSnapshot<T>) => {
+    let release: (() => void) | null = null;
+    const observers = new Set<() => void>();
+    const publish = (next: ConsoleResourceSnapshot<T>) => {
       snapshot = next;
-      for (const listener of listeners) listener();
+      for (const listener of observers) listener();
     };
-    const readOnce = async (): Promise<void> => {
-      const run = ++generation;
+    const cancel = () => { run++; release?.(); release = null; };
+    const readOnce = async () => {
+      cancel();
+      const mine = run;
+      release = acquire(collections);
       publish({ ...snapshot, loading: true, error: null });
       try {
-        const result = await projection({ ...query, limit });
-        if (run !== generation) return;
-        publish({ ...result, loading: false, error: null });
+        const data = await projection();
+        if (mine !== run) return;
+        publish({ data, loading: false, error: null });
       } catch (reason) {
-        if (run !== generation) return;
+        if (mine !== run) return;
         publish({ ...snapshot, loading: false, error: toConsoleError(reason, "COLLECTION_PAGE.LOAD_FAILED").message });
+      } finally {
+        if (mine === run) { release?.(); release = null; }
       }
     };
-    const open = () => {
-      if (active) return;
-      active = true;
-      pages.add(entry);
-      void readOnce();
-    };
+    const entry = { collections, reload: readOnce, cancel: () => { cancel(); publish({ data: null, loading: false, error: null }); } };
     const close = () => {
       if (!active) return;
       active = false;
-      pages.delete(entry);
-      generation++;
+      resources.delete(entry);
+      entry.cancel();
     };
-    const entry = { collection, reload: () => { if (active) void readOnce(); }, cancel: close };
     return {
       snapshot: () => snapshot,
       subscribe(listener) {
-        listeners.add(listener);
-        if (listeners.size === 1) open();
-        return () => {
-          listeners.delete(listener);
-          if (listeners.size === 0) close();
-        };
+        observers.add(listener);
+        if (!active) { active = true; resources.add(entry); void readOnce(); }
+        return () => { observers.delete(listener); if (!observers.size) close(); };
       },
-      reload: (next?: PageLoader<T>) => {
-        if (next) projection = next;
-        return active ? readOnce() : Promise.resolve();
-      },
-      close() { close(); listeners.clear(); },
+      reload(next) { if (next) projection = next; return active ? readOnce() : Promise.resolve(); },
+      close() { close(); observers.clear(); },
     };
   };
+  const page = <T,>(load: PageLoader<T>, query: CollectionQuery, collection?: LoadedCollection): ConsolePageHandle<T> => {
+    let projection = load;
+    const actualQuery = { ...query, limit: query.limit ?? 50 };
+    const handle = resource(() => projection(actualQuery), collection ? [collection] : []);
+    let previous: ConsoleResourceSnapshot<CollectionPage<T>> | null = null;
+    let snapshot: ConsolePageSnapshot<T>;
+    return {
+      snapshot() {
+        const next = handle.snapshot();
+        if (next !== previous) {
+          previous = next;
+          snapshot = { ...(next.data ?? emptyPage<T>(actualQuery)), loading: next.loading, error: next.error };
+        }
+        return snapshot;
+      },
+      subscribe: handle.subscribe,
+      reload(next) { if (next) projection = next; return handle.reload(); },
+      close: handle.close,
+    };
+  };
+  let brandingRead: Promise<Branding> | null = null;
+  let brandingValue: Branding | null = null;
+  let brandingEpoch = 0;
+  let brandingRevision = 0;
+  const applyBranding = (branding: Branding) => {
+    brandingRevision++;
+    brandingValue = branding;
+    const errors = { ...state.errors }; delete errors.branding;
+    publish({ ...state, data: { ...state.data, branding }, origins: { ...state.origins, branding: "live" }, errors });
+  };
+  const readBranding = (refresh = false): Promise<Branding> => {
+    if (!refresh && brandingValue) return Promise.resolve(brandingValue);
+    if (!refresh && state.origins.branding === "live" && !state.errors.branding) return Promise.resolve(state.data.branding);
+    if (!brandingRead) {
+      const epoch = brandingEpoch, revision = brandingRevision;
+      const pending = port.loadBranding().then((branding) => {
+        if (epoch === brandingEpoch && revision === brandingRevision) {
+          brandingValue = branding;
+          if (connected) applyBranding(branding);
+        }
+        return branding;
+      });
+      brandingRead = pending;
+      void pending.finally(() => { if (brandingRead === pending) brandingRead = null; }).catch(() => {});
+    }
+    return brandingRead;
+  };
+  const readPort = { ...port, loadBranding: readBranding };
   const start = async (requested: readonly LoadedCollection[]): Promise<void> => {
     if (!connected) return;
     // Superseding a load carries its unfinished collections into the new plan.
@@ -249,23 +311,29 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
     if (!plan.length) return;
     cancel();
     const run = generation;
+    const brandRevision = brandingRevision;
     const errors = { ...state.errors };
     for (const collection of plan) delete errors[collection];
-    const release = acquireLoading(plan);
+    const release = acquire(plan);
     active = { plan, release };
-    publish({ ...state, errors, loading: plan });
+    publish({ ...state, errors });
     try {
-      const result = await read(port, { plan, snapshot: state.data, origins: state.origins, tenantKey }, () => run === generation && connected);
+      const result = await read(readPort, { plan, snapshot: state.data, origins: state.origins, tenantKey }, () => run === generation && connected);
       if (run !== generation || !connected) return;
+      if (brandRevision !== brandingRevision) {
+        delete result.data.branding;
+        result.origins.branding = state.origins.branding;
+        delete result.errors.branding;
+      }
       active = null;
-      publish({ data: { ...state.data, ...result.data }, origins: result.origins, errors: { ...state.errors, ...result.errors }, loading: [] });
       release();
+      publish({ data: { ...state.data, ...result.data }, origins: result.origins, errors: { ...state.errors, ...result.errors }, loading: state.loading });
     } catch (reason) {
       if (run !== generation || !connected) return;
       active = null;
       const errors = { ...state.errors };
       for (const collection of plan) errors[collection] = toConsoleError(reason, "CONSOLE_LOAD_FAILED");
-      publish({ ...state, errors, loading: [] });
+      publish({ ...state, errors });
       release();
     }
   };
@@ -274,28 +342,40 @@ export function createConsoleReadModule(port: ConsoleReadPort, acquireLoading: L
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     connect(key: string): Promise<void> {
       cancel();
+      if (tenantKey && tenantKey !== key) { brandingEpoch++; brandingRead = null; brandingValue = null; }
       tenantKey = key;
       connected = true;
       publish({ data: emptyData(key), origins: emptyOrigins(), errors: {}, loading: [] });
+      for (const entry of resources) void entry.reload();
       return start(READ_COLLECTIONS);
     },
     disconnect() {
       connected = false;
       cancel();
-      for (const entry of pages) entry.cancel();
+      brandingEpoch++; brandingRead = null; brandingValue = null;
+      for (const entry of resources) entry.cancel();
       publish({ data: emptyData(tenantKey), origins: emptyOrigins(), errors: {}, loading: [] });
     },
-    retry(collections: readonly LoadedCollection[]) { return start(collections); },
-    invalidate(collections?: readonly LoadedCollection[]) {
+    retry(collections: readonly LoadedCollection[]) { return this.invalidate(collections); },
+    invalidate(collections?: readonly LoadedCollection[], echoed?: unknown) {
+      if (collections?.length === 1 && collections[0] === "branding" && echoed !== undefined) {
+        if (connected) applyBranding(echoed as Branding);
+        return Promise.resolve();
+      }
       const requested = collections
         ? READ_COLLECTIONS.filter((collection) => collections.includes(collection))
         : READ_COLLECTIONS;
       const scope = collections ? new Set(collections) : null;
-      for (const entry of pages) {
-        if (!scope || !entry.collection || scope.has(entry.collection)) entry.reload();
+      if (!scope || scope.has("branding")) {
+        brandingValue = null;
+        publish({ ...state, origins: { ...state.origins, branding: "unavailable" } });
       }
-      return start(requested);
+      const refreshes = [...resources].filter((entry) => !scope || !entry.collections.length || entry.collections.some((collection) => scope.has(collection))).map((entry) => entry.reload());
+      return Promise.all([start(requested), ...refreshes]).then(() => {});
     },
     page,
+    resource,
+    readBranding,
+
   };
 }

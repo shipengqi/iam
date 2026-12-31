@@ -4,10 +4,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { WriteSpec } from "./write-ports.ts";
 import { beginWrite, clearWritePending, endWrite, isWritePending } from "./write-pending.ts";
-import {
-  acquireCollectionLoading, isCollectionLoading,
-} from "./collection-loading.ts";
-
 function deleteOrg(id: string): WriteSpec {
   return { intent: "ORG_DELETE", label: "删除组织", params: { id }, refresh: "server", localOnly: false };
 }
@@ -38,16 +34,4 @@ test("同一目标的并发写请求用计数合并，最后一个结束才释�
   assert.equal(isWritePending("ORG_DELETE", "org-2"), true);
   endWrite(second);
   assert.equal(isWritePending("ORG_DELETE", "org-2"), false);
-});
-
-test("loading leases release only their owner, including repeated late cleanup", () => {
-  const first = acquireCollectionLoading(["users", "orgs"]);
-  const second = acquireCollectionLoading(["users"]);
-  first();
-  assert.equal(isCollectionLoading("users"), true);
-  assert.equal(isCollectionLoading("orgs"), false);
-  first();
-  assert.equal(isCollectionLoading("users"), true);
-  second();
-  assert.equal(isCollectionLoading("users"), false);
 });

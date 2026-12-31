@@ -11,7 +11,7 @@ import type { WriteResult } from "./write-ports.ts";
 type Draft = { value: string };
 type Server = Draft;
 
-const ok = (value: unknown): WriteResult => ({
+const ok = <T,>(value: T): WriteResult<T> => ({
   ok: true, code: "SAVE.OK", message: "", value, credential: null,
 });
 
@@ -91,7 +91,7 @@ test("保存失败只报一次：不发内联 error，草稿与基准都保留",
   assert.deepEqual(module.snapshot().baseline, { value: "baseline" }, "服务端基准保留");
 });
 
-test("保存成功后重新装载基准，草稿回到服务端值", async () => {
+test("保存成功后应用响应基准，草稿回到服务端值", async () => {
   let serverValue = "baseline";
   const module = createDraftCollection(spec({
     load: async () => ({ value: serverValue }),
@@ -140,20 +140,16 @@ test("订阅者在状态变更时收到通知，取消订阅后不再收到", as
 
 test("late superseded draft load cannot clear the current loading state", async () => {
   const pending: ((value: Server) => void)[] = [];
-  const loading: boolean[] = [];
-  const module = createDraftCollection(spec({
+    const module = createDraftCollection(spec({
     load: () => new Promise<Server>((resolve) => pending.push(resolve)),
-    onLoadingChange: (value) => loading.push(value),
   }));
   const first = module.load();
   const second = module.load();
   pending[0]({ value: "old" }); await first;
   assert.equal(module.snapshot().loading, true);
-  assert.equal(loading.includes(false), false);
   pending[1]({ value: "new" }); await second;
   assert.equal(module.snapshot().loading, false);
   assert.equal(module.snapshot().draft?.value, "new");
-  assert.deepEqual(loading, [true, true, false]);
 });
 
 type MfaDraft = { requireMfa: boolean; factors: string[] };
@@ -242,4 +238,65 @@ test("切换组织后旧组织的迟到装载结果不覆盖新组织", async ()
   pending[1]({ requireMfa: false, factors: ["webauthn"] }); await forB;
   assert.deepEqual(module.snapshot().draft, { requireMfa: false, factors: ["webauthn"] });
   assert.equal(module.snapshot().origin, "live");
+});
+
+test("save and publish apply normalized echoes without reloading", async () => {
+  let reads = 0;
+  const module = createDraftCollection(spec({
+    load: async () => { reads++; return { value: "baseline" }; },
+    write: async () => ok({ value: "normalized" }),
+    publish: async () => ok({ value: "published" }),
+  }));
+  await module.load();
+  module.update({ value: "input" });
+  assert.equal(await module.save(), true);
+  assert.deepEqual(module.snapshot().draft, { value: "normalized" });
+  assert.equal(module.snapshot().dirty, false);
+  assert.equal(await module.publish(), true);
+  assert.deepEqual(module.snapshot().draft, { value: "published" });
+  assert.equal(reads, 1);
+});
+
+test("editing while saving keeps new edits and advances only the baseline", async () => {
+  let resolve!: (value: WriteResult<Server>) => void;
+  const module = createDraftCollection(spec({ write: () => new Promise(done => { resolve = done; }) }));
+  await module.load();
+  module.update({ value: "submitted" });
+  const save = module.save();
+  module.update({ value: "next edit" });
+  resolve(ok({ value: "normalized" }));
+  assert.equal(await save, true);
+  assert.deepEqual(module.snapshot().baseline, { value: "normalized" });
+  assert.deepEqual(module.snapshot().draft, { value: "next edit" });
+  assert.equal(module.snapshot().dirty, true);
+});
+
+test("a late write for another identity cannot replace the selected entity", async () => {
+  let identity = "a";
+  let resolve!: (value: WriteResult<Server>) => void;
+  const module = createDraftCollection(spec({
+    identity: () => identity,
+    load: async () => ({ value: identity }),
+    write: () => new Promise(done => { resolve = done; }),
+  }));
+  await module.load();
+  module.update({ value: "edited a" });
+  const save = module.save();
+  identity = "b";
+  await module.load();
+  resolve(ok({ value: "saved a" }));
+  await save;
+  assert.deepEqual(module.snapshot().draft, { value: "b" });
+  assert.deepEqual(module.snapshot().baseline, { value: "b" });
+});
+
+test("cancel rejects late loads and an active write cannot publish after cleanup", async () => {
+  let resolve!: (value: Server) => void;
+  const module = createDraftCollection(spec({ load: () => new Promise(done => { resolve = done; }) }));
+  const read = module.load();
+  module.cancel();
+  resolve({ value: "late" });
+  await read;
+  assert.equal(module.snapshot().draft, null);
+  assert.equal(module.snapshot().loading, false);
 });

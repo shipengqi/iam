@@ -176,6 +176,11 @@ internal/
 
 `console-web` 是平台注册的 OIDC 客户端，登录跳转到托管页面。品牌配置的每次改动对管理台和所有产品同时生效，无重复实现。
 
+控制台的数据生命周期按两种接口划分：`console-read` 统一管理全局快照、服务端分页列表和选中对象的子资源读取；订阅决定生命周期，查询或对象变化取消旧结果，写意图按声明的集合自动刷新所有命中的读取。加载租约归属于该控制台实例，并从读取快照供页面消费；角色治理、用户成员关系、组织搜索和 Webhook 投递记录共用这套机制。
+
+`draft-collection` 只管理单对象的服务端基准、类型化编辑、校验、保存与发布，适用于租户安全策略、租户品牌、应用品牌覆盖和组织 MFA 策略。写成功直接应用服务端回传的基准；保存期间的新编辑保留为未保存草稿，换对象或取消后的迟到响应不覆盖当前对象。租户策略的 wire 投影与回传保持纯函数，租户和应用品牌共用基础字段校验；租户品牌的首读与全局快照共享，完整写响应同时更新全局品牌，无需追加 GET。服务端仍拥有配置校验和应用品牌字段回落的权威规则。
+
+
 ---
 
 ## 5. SSO：平台核心特性
@@ -525,7 +530,7 @@ type Queue interface { Publish/Subscribe(ctx, topic, event) }  // rabbitmq / kaf
 | 配置字段加密（OIDC 签名私钥、IdP 与 Webhook 凭据） | 已实现，外部部署待验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §1、§6.3 |
 | 邮件/短信通道 | 已实现，真实收件/DNS/退信/配额待验收 | [邮件验收清单](runbooks/email-delivery-acceptance.md)、[TODO P1-B](TODO.md) |
 | 浏览器认证导航通用错误页（授权/联邦/SAML/登出） | 已实现，外部验收待 | §4.2；公共 HTTP 层及 pages-web 错误态回归 |
-| 托管页与管理台前端 | 已实现，外部验收待 | §4.2；本地单测与 mock 浏览器回归通过，真实依赖全链路见 [TODO P1-B](TODO.md) |
+| 托管页与管理台前端 | 已实现，外部验收待 | §4.2～§4.3；控制台统一读取与单对象草稿的本地回归覆盖取消、集合失效、对象切换与写响应应用；真实依赖全链路见 [TODO P1-B](TODO.md) |
 | DPoP、device_code、token_exchange 等协议补齐 | 部分实现 / 未实现 | [TODO P1-A](TODO.md) |
 | Helm/K8s、gRPC mTLS、MySQL 业务 profile、多副本 HA | 未验收 | [G 部署契约](contracts/G-DEPLOYMENT-CONTRACT.md) §4、[TODO P1-B](TODO.md) |
 

@@ -1,12 +1,11 @@
 import { t } from "../i18n/index.ts";
 // 组织目录与组织级 MFA 策略
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { CollectionErrors, ConfirmDialog, EmptyState, LoadingRows, Modal, OriginBadge, PageHead, Panel, PendingButton, PendingRegion, RefreshHint, ScopeRail } from "../components";
 import { ListHint, ListToolbar } from "../list-controls.tsx";
 import { api } from "../api.ts";
 import { createOrgDirectory } from "../org-directory.ts";
-import type { Org } from "../data.ts";
-import { useCollections, useConsole, useOrgDirectory } from "../store";
+import { useCollections, useConsole, useOrgDirectory, useConsoleResource } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { useWritePending } from "../write-pending.ts";
 import { MFA_FACTORS, type MfaFactor } from "../tenant-config.ts";
@@ -71,19 +70,14 @@ export function OrgsPage() {
   const [parentId, setParentId] = useState("");
   const [orgSearch, setOrgSearch] = useState("");
   const [orgQuery, setOrgQuery] = useState("");
-  const [orgResults, setOrgResults] = useState<Org[] | null>(null);
-  const [orgSearching, setOrgSearching] = useState(false);
+  const orgRead = useConsoleResource(
+    () => orgQuery ? api.loadOrgs({ q: orgQuery, offset: 0, limit: 200 }) : Promise.resolve(null),
+    orgQuery, ["orgs"],
+  );
+  const orgResults = orgRead.data;
+  const orgSearching = orgRead.loading;
   const directory = useOrgDirectory();
   const allNodes = useMemo(() => directory.flatten(), [directory]);
-  useEffect(() => {
-    if (!orgQuery) { setOrgResults(null); setOrgSearching(false); return; }
-    let live = true;
-    setOrgSearching(true);
-    api.loadOrgs({ q: orgQuery, offset: 0, limit: 200 }).then((orgs) => {
-      if (live) setOrgResults(orgs);
-    }).catch(() => { if (live) setOrgResults([]); }).finally(() => { if (live) setOrgSearching(false); });
-    return () => { live = false; };
-  }, [orgQuery]);
   const searchDirectory = useMemo(() => orgResults ? createOrgDirectory(orgResults) : null, [orgResults]);
   const activeDirectory = searchDirectory ?? directory;
   const nodes = searchDirectory ? searchDirectory.flatten() : allNodes;
@@ -111,6 +105,7 @@ export function OrgsPage() {
         actions={<><RefreshHint visible={loading} /><button className="btn primary" onClick={openCreate}>{t("orgs.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
+      {orgRead.error ? <ListHint role="alert">{orgRead.error} <button className="btn small" onClick={() => void orgRead.reload()}>{t("common.reload")}</button></ListHint> : null}
       <ListToolbar
         query={orgSearch}
         onQuery={(value) => { setOrgSearch(value); if (!value.trim()) setOrgQuery(""); }}

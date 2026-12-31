@@ -300,3 +300,72 @@ test("a page read receives its query as given, with the limit normalized", async
   assert.deepEqual(seen, [{ q: "adm", roleId: "role-1", offset: 50, limit: 50 }], "角色必须是查询的一部分");
   unsubscribe();
 });
+
+test("sub-resources invalidate by all declared dependencies and own loading leases", async () => {
+  const module = createConsoleReadModule(memoryPort([]));
+  const first = deferred<string>();
+  let reads = 0;
+  const handle = module.resource(() => ++reads === 1 ? first.promise : Promise.resolve("current"), ["users", "orgs"]);
+  const unsubscribe = handle.subscribe(() => {});
+  assert.ok(module.snapshot().loading.includes("users"));
+  await module.invalidate(["orgs"]);
+  assert.equal(reads, 2);
+  assert.equal(handle.snapshot().data, "current");
+  assert.deepEqual(module.snapshot().loading, []);
+  first.resolve("stale");
+  await Promise.resolve();
+  assert.equal(handle.snapshot().data, "current");
+  await module.invalidate(["apps"]);
+  assert.equal(reads, 2);
+  unsubscribe();
+  await module.invalidate(["users"]);
+  assert.equal(reads, 2);
+});
+
+test("a closed delivery resource rejects late responses and releases only its own loading", async () => {
+  const module = createConsoleReadModule(memoryPort([]));
+  const old = deferred<string>(), next = deferred<string>();
+  const a = module.resource(() => old.promise, ["webhooks"]);
+  const b = module.resource(() => next.promise, ["webhooks"]);
+  const closeA = a.subscribe(() => {}), closeB = b.subscribe(() => {});
+  closeA();
+  assert.ok(module.snapshot().loading.includes("webhooks"));
+  old.resolve("old hook");
+  await Promise.resolve();
+  assert.equal(a.snapshot().data, null);
+  assert.ok(module.snapshot().loading.includes("webhooks"));
+  next.resolve("new hook");
+  await Promise.resolve();
+  assert.equal(b.snapshot().data, "new hook");
+  assert.deepEqual(module.snapshot().loading, []);
+  closeB();
+});
+
+test("branding shares its initial read and accepts write echoes without another GET", async () => {
+  const calls: string[] = [];
+  const module = createConsoleReadModule(memoryPort(calls));
+  const editorRead = module.readBranding();
+  await module.connect("t1");
+  await editorRead;
+  assert.equal(calls.filter(call => call === "branding").length, 1);
+  await module.readBranding();
+  const confirmed = { ...fixtureData().branding, productName: "confirmed", draftVersion: 9 };
+  await module.invalidate(["branding"], confirmed);
+  assert.equal(calls.filter(call => call === "branding").length, 1);
+  assert.strictEqual(await module.readBranding(), confirmed);
+  assert.strictEqual(module.snapshot().data.branding, confirmed);
+  await module.invalidate(["branding"]);
+  assert.equal(calls.filter(call => call === "branding").length, 2);
+});
+
+test("loading state belongs to one console lifetime", async () => {
+  const a = createConsoleReadModule(memoryPort([])), b = createConsoleReadModule(memoryPort([]));
+  const pending = deferred<string>();
+  const resource = a.resource(() => pending.promise, ["users"]);
+  const close = resource.subscribe(() => {});
+  assert.deepEqual(b.snapshot().loading, []);
+  close();
+  assert.deepEqual(a.snapshot().loading, []);
+  pending.resolve("ignored");
+  await Promise.resolve();
+});

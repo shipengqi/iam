@@ -12,12 +12,12 @@ import {
 import { api, isConnected, readConnection, request } from "./api.ts";
 import type { Connection } from "./api.ts";
 import { login as oidcLogin, logout as oidcLogout } from "./oidc.ts";
-import type { ConsoleData, DataOrigins, PageKey, RoleBinding } from "./data.ts";
+import type { Branding, ConsoleData, DataOrigins, PageKey, RoleBinding } from "./data.ts";
 import { createHttpWritePort } from "./write-registry.ts";
 import { createAdminWriteModule } from "./write-transaction.ts";
 import type { AdminWriteModule, Notice, OneTimeCredential } from "./write-ports.ts";
 import type { LoadedCollection, LoadErrors } from "./origins.ts";
-import { createConsoleReadModule, type ConsolePageHandle, type ConsolePageSnapshot } from "./console-read.ts";
+import { createConsoleReadModule, type ConsolePageHandle, type ConsolePageSnapshot, type ConsoleResourceHandle, type ConsoleResourceSnapshot } from "./console-read.ts";
 import type { CollectionPage, CollectionQuery } from "./api.ts";
 import { pageQueryKey, sameReferences } from "./page-read.ts";
 import { toConsoleError } from "./console-error.ts";
@@ -25,15 +25,12 @@ import { createOrgDirectory, type OrgDirectory } from "./org-directory.ts";
 import {
   declaredErrors, type CollectionErrors,
 } from "./collections.ts";
-import {
-  acquireCollectionLoading, useCollectionLoading,
-} from "./collection-loading.ts";
-
 const themeStore = createThemeStorage("iam_console_theme");
 
 
 export interface ConsoleContextValue {
   data: ConsoleData;
+  loading: readonly LoadedCollection[];
   /** 每个集合的数据来源：页面按此渲染「暂无数据」标识，而不是用 connected 冒充真实。 */
   origins: DataOrigins;
   page: PageKey;
@@ -51,6 +48,8 @@ export interface ConsoleContextValue {
   retryCollections: (collections: readonly LoadedCollection[]) => void;
   /** 分页读取与全局快照共用同一个生命周期与失效规则。 */
   readPage: <T,>(load: (query: CollectionQuery) => Promise<CollectionPage<T>>, query: CollectionQuery, collection?: LoadedCollection) => ConsolePageHandle<T>;
+  readResource: <T,>(load: () => Promise<T | null>, collections?: readonly LoadedCollection[]) => ConsoleResourceHandle<T>;
+  readBranding: (refresh?: boolean) => Promise<Branding>;
   /** 唯一写 seam：所有控制台写操作都按声明的 WriteIntent 经过此入口。 */
   write: AdminWriteModule["write"];
   /** 角色投影使用的权威绑定，来自读取模块的已加载角色快照。 */
@@ -68,7 +67,7 @@ export interface ConsoleUIValue {
   closeCredential: () => void;
 }
 
-type ConsoleDataValue = Pick<ConsoleContextValue, "data" | "origins" | "errors" | "roleBindings" | "page" | "setPage" | "scope" | "setScope" | "connected" | "connection">;
+type ConsoleDataValue = Pick<ConsoleContextValue, "data" | "loading" | "origins" | "errors" | "roleBindings" | "page" | "setPage" | "scope" | "setScope" | "connected" | "connection">;
 type ConsoleActionsValue = Omit<ConsoleContextValue, keyof ConsoleDataValue>;
 const ConsoleDataContext = createContext<ConsoleDataValue | null>(null);
 const ConsoleActionsContext = createContext<ConsoleActionsValue | null>(null);
@@ -79,8 +78,8 @@ function errorMessage(error: unknown): string {
 }
 
 export function ConsoleProvider({ children }: { children: ReactNode }) {
-  const consoleRead = useMemo(() => createConsoleReadModule(api, acquireCollectionLoading), []);
-  const { data, origins, errors } = useSyncExternalStore(consoleRead.subscribe, consoleRead.snapshot, consoleRead.snapshot);
+  const consoleRead = useMemo(() => createConsoleReadModule(api), []);
+  const { data, origins, errors, loading } = useSyncExternalStore(consoleRead.subscribe, consoleRead.snapshot, consoleRead.snapshot);
   const [page, setPage] = useState<PageKey>("overview");
   const [scope, setScope] = useState<string | null>(null);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => themeStore.read());
@@ -128,7 +127,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       isConnected,
       effects: {
         notify: setNotice,
-        invalidate: (collections) => { void consoleRead.invalidate(collections); },
+        invalidate: (collections, value) => { void consoleRead.invalidate(collections, value); },
         revealCredential: setCredential,
       },
       http: createHttpWritePort(request),
@@ -156,12 +155,14 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     connect, disconnect, notify,
     retryCollections: (collections) => { void consoleRead.retry(collections); },
     readPage: consoleRead.page,
+    readResource: consoleRead.resource,
+    readBranding: consoleRead.readBranding,
     write: write.write,
   }), [connect, disconnect, notify, consoleRead, write]);
   const value = useMemo<ConsoleDataValue>(() => ({
-    data, origins, page, setPage, scope, setScope,
+    data, loading, origins, page, setPage, scope, setScope,
     connected, connection, errors, roleBindings,
-  }), [data, origins, page, scope, connected, connection, errors, roleBindings]);
+  }), [data, loading, origins, page, scope, connected, connection, errors, roleBindings]);
   const dismissNotice = useCallback(() => setNotice(null), []);
   const ui = useMemo<ConsoleUIValue>(() => ({
     theme: resolved, themeMode, setThemeMode, notice, dismissNotice,
@@ -211,8 +212,8 @@ export interface CollectionView {
 
 /** 页面只声明依赖集合，不再自己拼 error pick 与 retry 序列。 */
 export function useCollections(collections: readonly LoadedCollection[]): CollectionView {
-  const { errors, retryCollections } = useConsole();
-  const loading = useCollectionLoading(collections);
+  const { errors, retryCollections, loading: pending } = useConsole();
+  const loading = collections.some((collection) => pending.includes(collection));
   return {
     loading,
     errors: declaredErrors(errors, collections),
@@ -252,5 +253,20 @@ export function useConsolePage<T>(
     previousReferences.current = references;
     void handle.reload(loadRef.current);
   }, [handle, references]);
+  return { ...snapshot, reload: handle.reload };
+}
+
+/** A selected entity or query owns one subscribed resource; writes invalidate its declared collections. */
+export function useConsoleResource<T>(
+  load: () => Promise<T | null>,
+  identity: string | null,
+  collections: readonly LoadedCollection[],
+): ConsoleResourceSnapshot<T> & { reload: () => Promise<void> } {
+  const { readResource } = useConsoleActions();
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const key = collections.join("|");
+  const handle = useMemo(() => readResource(() => loadRef.current(), collections), [readResource, identity, key]);
+  const snapshot = useSyncExternalStore(handle.subscribe, handle.snapshot, handle.snapshot);
   return { ...snapshot, reload: handle.reload };
 }

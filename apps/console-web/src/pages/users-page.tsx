@@ -7,7 +7,7 @@ import { api } from "../api.ts";
 import { saveFile } from "../download.ts";
 import type { User } from "../data.ts";
 import { itemInPage } from "../page-read.ts";
-import { useCollections, useConsole, useOrgDirectory, useConsolePage } from "../store";
+import { useCollections, useConsole, useOrgDirectory, useConsolePage, useConsoleResource } from "../store";
 import { OrgPicker } from "../org-picker.tsx";
 import { OrgMultiPicker } from "../org-multi-picker.tsx";
 import {
@@ -34,7 +34,6 @@ export function UsersPage() {
   const emailPending = useWritePending("USER_EMAIL_UPDATE");
   const orgsPending = useWritePending("USER_ORGS_UPDATE");
   const [exportingUsers, setExportingUsers] = useState(false);
-  const [memberships, setMemberships] = useState<Array<{ id: string; org_id: string; status: string }>>([]);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
@@ -55,18 +54,11 @@ export function UsersPage() {
   const filtered = usersPage.items;
   const selected = usersPage.items.find((user) => user.id === selectedId) || filtered[0] || null;
   const orgName = (id: string) => directory.name(id);
-  useEffect(() => {
-    if (!selected) { setMemberships([]); return; }
-    let live = true;
-    void api.getUserMemberships(selected.id)
-      .then((res) => {
-        if (!live) return;
-        const list = Array.isArray(res) ? res : (res.items ?? []);
-        setMemberships(list);
-      })
-      .catch(() => { if (live) setMemberships([]); });
-    return () => { live = false; };
-  }, [selected?.id]);
+  const membershipRead = useConsoleResource(
+    () => selected ? api.getUserMemberships(selected.id) : Promise.resolve(null),
+    selected?.id ?? null, ["users", "orgs"],
+  );
+  const memberships = Array.isArray(membershipRead.data) ? membershipRead.data : membershipRead.data?.items ?? [];
 
   async function exportUsersCsv() {
     if (exportingUsers) return;
@@ -84,10 +76,7 @@ export function UsersPage() {
   async function toggleMembership(m: { id: string; org_id: string; status: string }) {
     if (!selected) return;
     const next = m.status === "suspended" ? "active" : "suspended";
-    const result = await write("ORG_MEMBERSHIP_STATUS", { orgId: m.org_id, membershipId: m.id, status: next });
-    if (result.ok) {
-      setMemberships((prev) => prev.map((item) => (item.id === m.id ? { ...item, status: next } : item)));
-    }
+    await write("ORG_MEMBERSHIP_STATUS", { orgId: m.org_id, membershipId: m.id, status: next });
   }
   // 详情/确认引用的用户只能来自当前页；全局 users 只保留前若干条，越界条目查不到。
   const editedUser = itemInPage(usersPage, editing);
@@ -166,6 +155,7 @@ export function UsersPage() {
         actions={<><RefreshHint visible={loading} /><PendingButton className="btn" pending={exportingUsers} busyLabel="导出中…" onClick={() => void exportUsersCsv()}>导出 CSV</PendingButton><button className="btn primary" onClick={() => setCreating(true)}>{t("users.create")}</button></>}
       />
       <CollectionErrors errors={errors} retry={retry} />
+      {membershipRead.error ? <ListHint role="alert">{membershipRead.error} <button className="btn small" onClick={() => void membershipRead.reload()}>{t("common.reload")}</button></ListHint> : null}
       <div className="split">
         <ScopeRail title={t("common.scope")} nodes={nodes} selected={scope} onSelect={setScope} />
         <div className="split-main">

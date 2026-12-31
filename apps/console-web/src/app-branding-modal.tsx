@@ -1,16 +1,14 @@
 // 应用品牌编辑：只有这一份预览实现，复用 @iam/ui/branding-view。
 // 合并后的完整配置由服务端返回，组件不自行叠加租户与应用设置。
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { t } from "./i18n/index.ts";
 import { BrandingView } from "@iam/ui/branding-view";
 import { DEFAULT_LOCALE } from "@iam/ui";
-import { api } from "./api.ts";
-import { useConsole } from "./store.tsx";
-import { useWritePending } from "./write-pending.ts";
+import { useAppBranding } from "./use-app-branding.ts";
 import { ConfirmDialog, LoadingRows, Modal, PendingButton } from "./components.tsx";
 import { createAppBrandingEditor, DESC_MAX, HEADLINE_MAX } from "./app-branding-editor.ts";
-import type { AppBrandingOverlay, AppBrandingView, AppItem } from "./data.ts";
+import type { AppBrandingOverlay, AppItem } from "./data.ts";
 
 const editor = createAppBrandingEditor();
 
@@ -25,62 +23,20 @@ function hasOwnAppearance(overlay: AppBrandingOverlay): boolean {
 }
 
 export function AppBrandingModal({ app, onClose }: { app: AppItem; onClose: () => void }) {
-  const { write } = useConsole();
-  const [view, setView] = useState<AppBrandingView | null>(null);
-  const [draft, setDraft] = useState<AppBrandingOverlay>({});
-  const [baseline, setBaseline] = useState<AppBrandingOverlay>({});
-  const [error, setError] = useState<string | null>(null);
+  const state = useAppBranding(app.id);
+  const { view, error, saving, publishing, dirty, update, save } = state;
+  const draft = state.draft ?? {};
   const [confirming, setConfirming] = useState(false);
-  const saving = useWritePending("APP_BRANDING_SAVE");
-  const publishing = useWritePending("APP_BRANDING_PUBLISH");
-
-  useEffect(() => {
-    let active = true;
-    void api.loadAppBranding(app.id).then((loaded) => {
-      if (!active) return;
-      setView(loaded);
-      const normalized = editor.normalize(loaded);
-      setDraft(normalized);
-      setBaseline(normalized);
-    }).catch((err: unknown) => {
-      if (active) setError(err instanceof Error ? err.message : String(err));
-    });
-    return () => { active = false; };
-  }, [app.id]);
 
   const locales = useMemo(
     () => editor.copyLocales(draft, view?.resolved.locale ?? [DEFAULT_LOCALE]),
     [draft, view],
   );
-  const dirty = editor.dirty(draft, baseline);
   const assetDomains = [assetHost(draft.logoUrl), assetHost(draft.faviconUrl)].filter(Boolean);
   const verified = assetDomains.some((host) => (view?.verifiedDomains ?? []).includes(host));
-  const update = (patch: Partial<AppBrandingOverlay>) => setDraft((current) => editor.update(current, patch));
-
-  async function save(): Promise<boolean> {
-    const invalid = editor.validate(draft);
-    if (invalid) { setError(invalid); return false; }
-    setError(null);
-    const result = await write("APP_BRANDING_SAVE", { id: app.id, overlay: editor.overlayOf(draft) });
-    if (!result.ok) { setError(result.message); return false; }
-    const loaded = result.value as AppBrandingView;
-    setView(loaded);
-    const normalized = editor.normalize(loaded);
-    setDraft(normalized);
-    setBaseline(normalized);
-    return true;
-  }
-
   async function publish(): Promise<void> {
     setConfirming(false);
-    setError(null);
-    const result = await write("APP_BRANDING_PUBLISH", { id: app.id });
-    if (!result.ok) { setError(result.message); return; }
-    const loaded = result.value as AppBrandingView;
-    setView(loaded);
-    const normalized = editor.normalize(loaded);
-    setDraft(normalized);
-    setBaseline(normalized);
+    await state.publish();
   }
 
   return (
@@ -101,7 +57,7 @@ export function AppBrandingModal({ app, onClose }: { app: AppItem; onClose: () =
     >
       <p className="small">{t("appBranding.hint")}</p>
       {error ? <p className="policy-error" role="alert">{error}</p> : null}
-      {!view ? <LoadingRows columns={2} /> : (
+      {state.loading ? <LoadingRows columns={2} /> : view ? (
         <>
           <p className="small">
             {t("appBranding.source")}：{hasOwnAppearance(view.overlay) ? t("appBranding.sourceApp") : t("appBranding.sourceTenant")}
@@ -129,13 +85,13 @@ export function AppBrandingModal({ app, onClose }: { app: AppItem; onClose: () =
                   <label><span>{t("branding.copyHeadline")}</span>
                     <textarea rows={2} maxLength={HEADLINE_MAX}
                       value={draft.login?.copy?.[tag]?.headline ?? ""}
-                      onChange={(event) => setDraft((current) => editor.setCopy(current, tag, { headline: event.target.value }))}
+                      onChange={(event) => update(editor.setCopy(draft, tag, { headline: event.target.value }))}
                     />
                   </label>
                   <label><span>{t("branding.copyDesc")}</span>
                     <textarea rows={2} maxLength={DESC_MAX}
                       value={draft.login?.copy?.[tag]?.desc ?? ""}
-                      onChange={(event) => setDraft((current) => editor.setCopy(current, tag, { desc: event.target.value }))}
+                      onChange={(event) => update(editor.setCopy(draft, tag, { desc: event.target.value }))}
                     />
                   </label>
                 </div>
@@ -149,7 +105,7 @@ export function AppBrandingModal({ app, onClose }: { app: AppItem; onClose: () =
             <BrandingView brand={view.resolved} preview />
           </div>
         </>
-      )}
+      ) : null}
       {confirming ? (
         <ConfirmDialog title={t("appBranding.publish")} description={t("appBranding.confirmPublish")}
           onClose={() => setConfirming(false)} onConfirm={() => void publish()} />

@@ -15,7 +15,7 @@ import {
 import type { WriteResult } from "./write-ports.ts";
 
 /** 四个领域 adapter + 集合身份；服务端校验始终是权威，validate 只做即时反馈。 */
-export interface DraftSpec<TDraft, TServer> {
+export interface DraftSpec<TDraft, TServer, TChange = Partial<TDraft>> {
   readonly collection: LoadedCollection;
   /** 当前集合所属对象（如组织 ID）；缺省表示整个会话只有一个对象。
    * 对象变了，旧基准与旧草稿都不再属于当前集合，写意图也不得沿用到新对象。 */
@@ -25,25 +25,21 @@ export interface DraftSpec<TDraft, TServer> {
   /** 服务端基准 → 可编辑草稿；归一与默认值在此完成。 */
   project(server: TServer): TDraft;
   /** 把一次局部编辑应用到草稿；未编辑字段原样保留。 */
-  patch(draft: TDraft, change: unknown): TDraft;
+  patch(draft: TDraft, change: TChange): TDraft;
   /** 客户端即时校验；返回文案时只内联、不发起写。 */
   validate?(draft: TDraft): string | null;
-  /** 唯一的保存写意图；module 交出当前服务端基准，便于全量回传保留未编辑字段。
-   * operation 是列表型集合的命令载体（如 ABAC 的 create/save/remove），草稿型集合忽略它。 */
-  write(draft: TDraft, server: TServer, operation?: unknown): Promise<WriteResult>;
-  /** Only commands that do not depend on a read baseline (e.g. create). */
-  initialForSave?(operation: unknown): { draft: TDraft; server: TServer } | null;
+  /** Successful writes echo the authoritative server baseline. */
+  write(draft: TDraft, server: TServer): Promise<WriteResult<TServer>>;
   /** 可选的发布写意图（品牌草稿）；只有声明了才暴露 publish。 */
-  publish?(draft: TDraft, server: TServer): Promise<WriteResult>;
+  publish?(draft: TDraft, server: TServer): Promise<WriteResult<TServer>>;
   /** 发布前置条件；返回文案时只内联，不发写意图。 */
   publishGuard?(draft: TDraft, baseline: TDraft): string | null;
   /** dirty 判定；缺省按草稿与基准的 JSON 比较。 */
   dirty?(draft: TDraft, baseline: TDraft): boolean;
-  /** 把装载状态同步到集合级 loading 注册表，供统一骨架屏消费。 */
-  onLoadingChange?(loading: boolean): void;
 }
 
-export interface DraftSnapshot<TDraft> {
+export interface DraftSnapshot<TDraft, TServer = unknown> {
+  server: TServer | null;
   draft: TDraft | null;
   baseline: TDraft | null;
   /** 集合来源：只有真正读到服务端数据才是 live。 */
@@ -58,22 +54,23 @@ export interface DraftSnapshot<TDraft> {
   dirty: boolean;
 }
 
-export interface DraftCollection<TDraft> {
+export interface DraftCollection<TDraft, TChange = Partial<TDraft>, TServer = unknown> {
   /** 稳定引用：useSyncExternalStore 的 getSnapshot。 */
-  snapshot(): DraftSnapshot<TDraft>;
+  snapshot(): DraftSnapshot<TDraft, TServer>;
   subscribe(listener: () => void): () => void;
   load(): Promise<void>;
-  update(change: unknown): void;
-  save(operation?: unknown): Promise<boolean>;
+  update(change: TChange): void;
+  save(): Promise<boolean>;
   publish(): Promise<boolean>;
   retry(): void;
+  cancel(): void;
 }
 
 function dirtyByValue<TDraft>(draft: TDraft, baseline: TDraft): boolean {
   return JSON.stringify(draft) !== JSON.stringify(baseline);
 }
 
-export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, TServer>): DraftCollection<TDraft> {
+export function createDraftCollection<TDraft, TServer, TChange = Partial<TDraft>>(spec: DraftSpec<TDraft, TServer, TChange>): DraftCollection<TDraft, TChange, TServer> {
   const listeners = new Set<() => void>();
   let server: TServer | null = null;
   let draft: TDraft | null = null;
@@ -87,7 +84,8 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
   let validationError: string | null = null;
   let loads: OriginLoadResults = {};
   let generation = 0;
-  let current: DraftSnapshot<TDraft>;
+  let current: DraftSnapshot<TDraft, TServer>;
+  let revision = 0;
 
   const errorOf = (): ConsoleError | undefined => declaredErrors(resolveLoadErrors(loads), [spec.collection])[spec.collection];
 
@@ -106,6 +104,7 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
     // 翻译在渲染期完成：snapshot 只在状态变更时重算，不持有翻译后的常量。
     const error = validationError ?? (loadError ? describeConsoleError(loadError) : null);
     current = {
+      server,
       draft,
       baseline,
       origin: resolveOrigins(emptyOrigins(), loads)[spec.collection],
@@ -130,6 +129,14 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
     loads = { [spec.collection]: result } as OriginLoadResults;
   }
 
+  function apply(next: TServer, submittedRevision: number): void {
+    server = next;
+    baseline = spec.project(next);
+    if (revision === submittedRevision) draft = baseline;
+    setLoadResult("fulfilled", next);
+    validationError = null;
+  }
+
   recompute();
 
   return {
@@ -149,11 +156,10 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
       }
       loading = true;
       validationError = null;
-      spec.onLoadingChange?.(true);
       publishChange();
       try {
         const next = await spec.load();
-        if (mine !== generation) return;
+        if (mine !== generation || identity !== currentIdentity()) return;
         if (next === null) {
           discardData();
         } else {
@@ -163,13 +169,12 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
           setLoadResult("fulfilled", next);
         }
       } catch (reason) {
-        if (mine !== generation) return;
+        if (mine !== generation || identity !== currentIdentity()) return;
         // 读取失败保留上一次草稿与基准；错误归属本集合，其余集合不受影响。
         setLoadResult("rejected", reason);
       } finally {
         // 旧 generation 不得释放新装载持有的 loading 租约。
         if (mine === generation) {
-          spec.onLoadingChange?.(false);
           loading = false;
           publishChange();
         }
@@ -177,16 +182,16 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
     },
 
     update(change) {
-      if (!draft) return;
+      if (!draft || currentIdentity() !== dataIdentity) return;
+      revision++;
       draft = spec.patch(draft, change);
       validationError = null;
       publishChange();
     },
 
-    async save(operation) {
-      if (saving) return false;
-      const initial = draft !== null && server !== null ? { draft, server } : spec.initialForSave?.(operation);
-      if (!initial) return false;
+    async save() {
+      if (saving || publishing || loading || draft === null || server === null) return false;
+      const initial = { draft, server };
       // 写意图绑定装载时的对象：对象已切换时，旧草稿不得写进新对象。
       if (currentIdentity() !== dataIdentity) return false;
       const invalid = spec.validate?.(initial.draft) ?? null;
@@ -197,17 +202,19 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
       }
       const submitted = initial.draft;
       const at = initial.server;
+      const mine = generation;
+      const identity = dataIdentity;
+      const submittedRevision = revision;
       saving = true;
       validationError = null;
       publishChange();
       try {
-        const result = await spec.write(submitted, at, operation);
+        const result = await spec.write(submitted, at);
         if (!result.ok) {
           // 写模块已经 notify 失败；这里不写内联 error，避免 toast + 段落双重报错。
           return false;
         }
-        // 写后失效统一走重新装载：草稿集合不在全量计划里，基准必须在这里回到服务端最新值。
-        await this.load();
+        if (mine === generation && identity === currentIdentity()) apply(result.value, submittedRevision);
         return true;
       } catch {
         // adapter 也可能以 throw 传递写意图失败；同样只由写模块的 toast 报告。
@@ -219,7 +226,7 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
     },
 
     async publish() {
-      if (!draft || !server || publishing || !spec.publish) return false;
+      if (!draft || !server || loading || saving || publishing || !spec.publish) return false;
       if (currentIdentity() !== dataIdentity) return false;
       const blocked = spec.publishGuard?.(draft, baseline ?? draft) ?? null;
       if (blocked) {
@@ -228,13 +235,16 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
         return false;
       }
       const at = server;
+      const mine = generation;
+      const identity = dataIdentity;
+      const submittedRevision = revision;
       publishing = true;
       validationError = null;
       publishChange();
       try {
         const result = await spec.publish(draft, at);
         if (!result.ok) return false;
-        await this.load();
+        if (mine === generation && identity === currentIdentity()) apply(result.value, submittedRevision);
         return true;
       } catch {
         return false;
@@ -243,6 +253,8 @@ export function createDraftCollection<TDraft, TServer>(spec: DraftSpec<TDraft, T
         publishChange();
       }
     },
+
+    cancel() { generation++; loading = false; publishChange(); },
 
     retry() {
       void this.load();

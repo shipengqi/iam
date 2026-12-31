@@ -125,15 +125,16 @@ export type WriteSpec = { [K in WriteIntent]: WriteSpecBase<K> }[WriteIntent];
 /** 由生成契约派生的意图子集；HTTP adapter 只实现 LiveIntent。 */
 export type LiveWriteSpec = Extract<WriteSpec, { intent: LiveIntent }>;
 
-export type WriteResult =
-  | { ok: true; code: string; message: string; value: unknown; credential: OneTimeCredential | null }
+export type WriteResult<T = unknown> =
+  | { ok: true; code: string; message: string; value: T; credential: OneTimeCredential | null }
   | { ok: false; code: string; message: string; value: null; credential: null };
 
 /** 内部 port：副作用。生产 adapter = ConsoleEffects；测试 adapter = MemoryEffects。 */
 export interface WriteEffects {
   notify(n: Notice): void;
   /** 只失效受本次写意图影响的集合；省略时保持全量失效的兼容行为。 */
-  invalidate(collections?: readonly LoadedCollection[]): void;
+  /** A full echoed response can satisfy an invalidation without another read. */
+  invalidate(collections?: readonly LoadedCollection[], value?: unknown): void;
   revealCredential(c: OneTimeCredential): void;
 }
 

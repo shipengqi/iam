@@ -8,22 +8,15 @@ import type { Branding } from "./data.ts";
 
 export type BrandingFields = Omit<Branding, "tenantId" | "draftVersion" | "publishedAt">;
 
-const COLOR = /^#[0-9A-Fa-f]{6}$/;
-
-/** 与后端 configwire 的上限一致；表单 maxlength 直接用这两个常量。 */
-export const HEADLINE_MAX = 60;
-export const DESC_MAX = 120;
-export const COPY_LOCALES_MAX = 10;
+import { validateBrandFields } from "./branding-fields.ts";
+export { HEADLINE_MAX, DESC_MAX, COPY_LOCALES_MAX } from "./branding-fields.ts";
 
 const EDITABLE_FIELDS = new Set<keyof BrandingFields>([
   "productName", "organizationName", "copyright", "primaryColor",
   "logoUrl", "faviconUrl", "locale", "login",
 ]);
 
-function safeURL(value: string | undefined): boolean {
-  if (!value) return true;
-  return value.startsWith("https://") || (value.startsWith("/") && !value.startsWith("//"));
-}
+
 
 /** 标语表按语言排序后再比较：键序不同不代表内容变化，不能让 dirty 误报。 */
 function stableCopy(copy: Record<string, LoginCopy>): Record<string, LoginCopy> {
@@ -99,21 +92,13 @@ export function createBrandingEditor() {
 
     validate(current: Branding): string | null {
       if (!current.productName.trim()) return t("branding.error.productNameRequired");
-      if (current.productName.length > 80) return t("branding.error.productNameTooLong");
+      if (!current.primaryColor) return t("branding.error.primaryColor");
+      const invalid = validateBrandFields(current);
+      if (invalid) return invalid;
       if ((current.organizationName ?? "").length > 120) return t("orgs.error.nameTooLong");
       if ((current.copyright ?? "").length > 200) return t("branding.error.copyrightTooLong");
-      if (!COLOR.test(current.primaryColor)) return t("branding.error.primaryColor");
-      if (!safeURL(current.logoUrl)) return t("branding.error.logoUrl");
-      if (!safeURL(current.faviconUrl)) return t("branding.error.faviconUrl");
       if (current.locale && current.locale.length > 10) return t("branding.error.tooManyLocales");
       if (current.locale?.some((tag) => !tag.trim())) return t("branding.error.emptyLocale");
-      const copy = Object.entries(current.login?.copy ?? {});
-      if (copy.length > COPY_LOCALES_MAX) return t("branding.error.tooManyCopyLocales");
-      for (const [tag, entry] of copy) {
-        if (!tag.trim()) return t("branding.error.emptyCopyLocale");
-        if ((entry.headline ?? "").length > HEADLINE_MAX) return t("branding.error.headlineTooLong");
-        if ((entry.desc ?? "").length > DESC_MAX) return t("branding.error.descTooLong");
-      }
       return null;
     },
 
